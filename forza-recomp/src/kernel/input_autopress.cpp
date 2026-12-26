@@ -1,3 +1,5 @@
+#include "../platform/creator_replay_pad.h"
+#include "../platform/drone_camera.h"
 // forza - controller routing (every pad drives player 1) and scripted input for tests.
 //
 // Routing: the runtime signs in one profile, on user 0, and gives each SDL pad its own
@@ -542,23 +544,18 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       std::fflush(record_file);
     }
   }
-  if (user == 0 && connected) {  // the dev autopilot (src/debug/autopilot.cpp)
-    int16_t steer;
-    uint8_t lt, rt;
-    uint16_t shift = 0;
-    if (forza::autopilot::Drive(base, steer, lt, rt, shift)) {
-      state.sticks[0] = steer;
-      state.triggers[0] = lt;
-      state.triggers[1] = rt;
-      state.buttons |= shift;
-    }
-  }
+  const bool driving_pad_connected = connected;
   if (user == 0 && forza::benchmark::WantsPad()) connected = true;
   const bool auto_pause = user == 0 && forza::auto_pause::Poll(
       base, state.buttons, PadPerUser() ? 1u : 15u);
   if (auto_pause) connected = true;
   if (reconnect) connected = false;  // for this read only, so the game reads the type again
   if (!connected) {
+    if (user == 0) {
+      forza::drone::Pad().Clear();
+      PadState disconnected;
+      forza::replay::ReplayController().Route(disconnected.buttons, disconnected.sticks);
+    }
     if (user == 0) forza::telemetry::Input(false, 0, 0, 0, 0);
     ctx.r3.u64 = kErrorDeviceNotConnected;
     return;
@@ -568,6 +565,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   // challenges (hooks/world_challenge.cpp) watch player 1's pad and hide what they use from
   // the game.
   if (user == 0) {
+    const uint16_t raw_buttons = state.buttons;
     bool block_all = false;
     state.buttons &= uint16_t(
         ~forza::KeyboardUiPad(state.buttons, state.sticks[0], state.sticks[1], block_all));
@@ -580,6 +578,15 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
           ~forza::LiveFriendsPad(state.buttons, state.sticks[0], state.sticks[1], block_all, base, &social_pause));
     }
     if (block_all) state = PadState{};
+    if (auto& camera = forza::drone::Pad(); camera.Enabled()) {
+      if (own_pad_read || block_all || social_pause || auto_pause || forza::benchmark::WantsPad() ||
+          forza::replay::ReplayController().Suspended())
+        camera.ObserveInactive(raw_buttons);
+      else
+        camera.Route(state.buttons, state.sticks);
+    } else {
+      camera.ObserveInactive(raw_buttons);
+    }
     state.buttons &= uint16_t(~forza::WorldChallengePad(state.buttons));
     // SELECT on a won event's title card, and Custom Race's A for the card; nothing of it
     // while a prompt above holds the pad.
@@ -589,6 +596,22 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       const auto buttons = forza::benchmark::Pad(state.buttons, capture);
       if (capture) state = PadState{};
       state.buttons = buttons;
+    }
+    if (!block_all && !social_pause && !forza::benchmark::WantsPad()) {
+      forza::replay::ReplayController().Route(state.buttons, state.sticks);
+      // Autopilot steering and gear shifts belong to the live car. Replay also
+      // uses these sticks and buttons, so route operator input first.
+      if (driving_pad_connected) {
+        int16_t steer;
+        uint8_t lt, rt;
+        uint16_t shift = 0;
+        if (forza::autopilot::Drive(base, steer, lt, rt, shift)) {
+          state.sticks[0] = steer;
+          state.triggers[0] = lt;
+          state.triggers[1] = rt;
+          state.buttons |= shift;
+        }
+      }
     }
     if (social_pause) {
       state = PadState{};

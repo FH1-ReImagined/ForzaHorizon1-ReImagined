@@ -17,5 +17,5 @@ struct CarPhysicsView {
   bool contact[4];
   uint8_t gear;
 };
-bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out);
+bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out, float* position_out = nullptr);
 }

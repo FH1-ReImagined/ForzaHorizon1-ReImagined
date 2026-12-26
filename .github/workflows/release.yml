@@ -408,6 +408,13 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -I forza-recomp/src forza-recomp/tests/mod_archive_test.cpp -o "$RUNNER_TEMP/mod-archive-test"
           "$RUNNER_TEMP/mod-archive-test"
       - if: runner.os == 'Linux'
+        name: Creator replay timeline and camera
+        run: |
+          for test in creator_replay_timeline creator_replay_camera creator_replay_session; do
+            g++ -std=c++20 -O2 -Wall -Wextra -Werror "forza-recomp/tests/${test}_test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
+      - if: runner.os == 'Linux'
         name: VR head pose, OpenXR maths and frame pairing
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror forza-recomp/tests/vr_head_pose_math_test.cpp -o "$RUNNER_TEMP/vr-head-pose-test"
@@ -684,7 +691,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rexglue-overlay-windows-amd64.tar.gz
-          key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/xr.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
+          key: sdk-overlay-windows-${{ hashFiles('tools/tests/auto-pause/**','forza-recomp/tests/auto_pause*','forza-recomp/src/platform/auto_pause*','forza-recomp/src/hooks/discord_details.h','forza-recomp/src/hooks/fm4_lap_timer.h','forza-recomp/src/hooks/telemetry.cpp','forza-recomp/src/kernel/live.h','forza-recomp/src/kernel/native_keyboard.h','forza-recomp/src/platform/camera_fov.h','forza-recomp/src/platform/creator_replay*.h','forza-recomp/src/platform/driving_gate.h','forza-recomp/src/platform/drone_camera.h','forza-recomp/src/platform/guest_*.h','forza-recomp/src/platform/hud_overlay.h','forza-recomp/src/platform/native_social_hud.h','forza-recomp/src/platform/pause_car_access.h','forza-recomp/src/platform/sdk_import.*','forza-recomp/src/platform/social_hud_hints.h','forza-recomp/src/platform/social_presence.h','forza-recomp/src/platform/telemetry.h','forza-recomp/src/platform/vr_head_pose_math.h','forza-recomp/src/platform/xr.h','forza-recomp/src/platform/xr_math.h','forza-recomp/src/tu4_addresses.h','tools/test_presenter_reconnect.cpp', 'tools/build_rexglue_sdk.sh', 'tools/test_driver_pipeline_cache.cpp', 'tools/test_pipeline_store.cpp', 'tools/test_fh1_screen_raster.cpp', 'tools/test_pipeline_prebuild.cpp', 'tools/pipeline_list.py', 'tools/test_vfs_host_errors.cpp', 'tools/tests/sdk-filesystem/**', 'tools/cmake/windows-native-clang-cl.cmake', 'launcher/forza_launcher/pins.py') }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

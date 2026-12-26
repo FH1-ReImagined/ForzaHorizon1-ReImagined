@@ -282,7 +282,8 @@ void ChildOwnershipAndInputPolicy() {
 
 // Walk the real D-pad graph from every starting tile; FocusTile alone can
 // select actions that cannot actually be reached from their neighbors.
-void AssertReachable(Controller& menu, const Page& page) {
+// Keep the last tile visited in unordered-set order out of later focus checks.
+void AssertReachable(Controller menu, const Page& page) {
   std::unordered_set<std::string> focusable;
   for (const auto& tile : page.tiles) if (Focusable(tile)) focusable.insert(tile.id);
   for (const auto& start : focusable) {
@@ -510,6 +511,24 @@ void DefaultPausePages() {
     }
     AssertReachable(menu, page);
   }
+  auto replay = all;
+  replay.instant_replay = true;
+  replay.live_competition = true;
+  const auto replay_pages = MakePausePages(replay);
+  assert(forza::native_pause_layout::Supports(replay_pages));
+  const auto& replay_home = PageById(replay_pages, "home");
+  assert(replay_home.tiles.size() == forza::native_pause_layout::kTileCapacity);
+  assert(replay_home.tiles[3].id == "message_center" && replay_home.tiles[4].id == "photo_mode");
+  assert(replay_home.tiles[5].id == "instant_replay" && replay_home.tiles[6].id == "forza_live");
+  Controller replay_menu;
+  replay_menu.SetPages(replay_pages);
+  assert(replay_menu.page_id() == "home");
+  AssertReachable(replay_menu, replay_home);
+  assert(replay_menu.FocusTile("instant_replay"));
+  const auto replay_action = replay_menu.Activate();
+  assert(replay_action == "instant_replay");
+  used_actions.insert(*replay_action);
+  assert(replay_menu.SelectPage("settings"));
   assert(used_actions == binding_ids);
   menu.SelectPage("cars");
   assert(!menu.FocusTile("current_car"));
@@ -529,6 +548,7 @@ void DefaultPausePages() {
   const auto gated_pages = MakePausePages(no_free_roam);
   menu.SetPages(gated_pages);
   menu.SelectPage("home");
+  assert(!menu.FocusTile("instant_replay"));
   assert(!menu.FocusTile("my_cars") && !menu.FocusTile("world_map"));
   assert(menu.SelectPage("cars"));
   assert(!menu.focused_tile_id());
@@ -783,10 +803,14 @@ void HomeUtilityRibbon() {
   const Rect right = CheckHomeTile(ribbon, 3, "photo_mode", true).bounds;
   const double height_with_ribbon = ribbon.tiles[1].bounds.height;
   assert(left.y == right.y && left.height == right.height && left.x + left.width <= right.x);
+  for (bool replay : {false, true}) for (bool live : {false, true})
   for (auto message : kRowStates) for (auto photo : kRowStates) {
+    caps.instant_replay = replay;
+    caps.live_competition = live;
     SetHomeRow(caps, 5, message, "Messages");
     SetHomeRow(caps, 11, photo, "Photo");
     const auto pages = MakePausePages(caps);
+    assert(forza::native_pause_layout::Supports(pages));
     const auto& home = PageById(pages, "home");
     size_t slot = 2; // No Rally or profile, so the ribbon follows a single ticket.
     if (message != RowState::Absent) {
@@ -794,19 +818,28 @@ void HomeUtilityRibbon() {
       assert(tile.label == "Messages" && NativePauseAction(tile.action) == 5);
     }
     if (photo != RowState::Absent) CheckHomeTile(home, slot++, "photo_mode", photo == RowState::Enabled);
+    if (replay) CheckHomeTile(home, slot++, "instant_replay", true);
+    if (live) CheckHomeTile(home, slot++, "forza_live", true);
     assert(home.tiles.size() == slot);
     if (slot == 2) {
       assert(home.tiles[1].bounds.height > height_with_ribbon);
       assert(home.tiles[0].bounds.height == home.tiles[1].bounds.height);
-    } else if (slot == 3) {
-      const auto& only = home.tiles.back().bounds;
-      assert(only.x == left.x && only.x + only.width == right.x + right.width);
+    } else {
+      double x = left.x;
+      for (size_t i = 2; i < slot; ++i) {
+        const auto& bounds = home.tiles[i].bounds;
+        assert(bounds.x == x && bounds.y == left.y && bounds.height == left.height);
+        assert(bounds.width >= 276);
+        x += bounds.width + 16;
+      }
+      assert(x - 16 == right.x + right.width);
     }
     Controller menu;
     menu.SetPages(pages);
     AssertReachable(menu, home);
   }
   // A disabled native row takes precedence over a more permissive legacy capability.
+  caps.instant_replay = caps.live_competition = false;
   SetHomeRow(caps, 11, RowState::Disabled, "Photo");
   SetHomeRow(caps, 12, RowState::Disabled, "Mon profil");
   caps.photo_mode = caps.my_profile = true;

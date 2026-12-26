@@ -14,7 +14,7 @@ inline constexpr double kPauseCanvasWidth = 1280;
 inline constexpr double kPauseCanvasHeight = 720;
 
 enum class PauseAction {
-  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, DriverStats,
+  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, InstantReplay, DriverStats,
   Garage, Autoshow, TuneCar, Difficulty, Graphics, Audio, Controls, Hud, Video,
   Friends, Chat, FreeRoam, CreateGame, FriendRequests, ConnectionGuide, SocialRoot,
   SessionPage, InviteFriends, LeaveSession, SessionNext, Disconnect, Reconnect, HorizonSolo,
@@ -32,6 +32,7 @@ inline constexpr std::array kPauseActions{
     PauseActionBinding{"change_car", PauseAction::ChangeCar},
     PauseActionBinding{"festival_progress", PauseAction::FestivalProgress},
     PauseActionBinding{"photo_mode", PauseAction::PhotoMode},
+    PauseActionBinding{"instant_replay", PauseAction::InstantReplay},
     PauseActionBinding{"driver_stats", PauseAction::DriverStats},
     PauseActionBinding{"garage", PauseAction::Garage},
     PauseActionBinding{"autoshow", PauseAction::Autoshow},
@@ -169,6 +170,7 @@ struct PauseCapabilities {
   bool can_go_solo = false;
   bool car_packs = false;
   bool live_competition = false;
+  bool instant_replay = false;
 
   bool NativeEnabled(uint32_t action) const {
     return native[action].enabled && !(action == 7 && disconnected_by_player);
@@ -221,7 +223,7 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
   auto rally = caps.rally_installed ? PublishedTile(caps, 6, "horizon_rally") : std::nullopt;
   auto message = PublishedTile(caps, 5, "message_center");
   auto photo = StockShortcut(caps, 11, "photo_mode", "PHOTO MODE", caps.photo_mode);
-  const double height = message || photo || caps.live_competition ? 310 : 398;
+  const double height = message || photo || caps.instant_replay || caps.live_competition ? 310 : 398;
 
   map.bounds = {64, 166, 560, height};
   std::vector<Tile> tiles{std::move(map)};
@@ -250,9 +252,15 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
     photo->bounds = message ? Rect{640, 492, 576, 72} : Rect{64, 492, 1152, 72};
     tiles.push_back(std::move(*photo));
   }
+  if (caps.instant_replay) {
+    tiles.push_back({"instant_replay", "INSTANT REPLAY", {}, "instant_replay"});
+  }
   if (caps.live_competition) {
     tiles.push_back({"forza_live","FORZA LIVE",{},"forza_live"});
-    const int count = 1 + int(message.has_value()) + int(photo.has_value());
+  }
+  if (caps.instant_replay || caps.live_competition) {
+    const int count = int(caps.instant_replay) + int(caps.live_competition) +
+                      int(message.has_value()) + int(photo.has_value());
     const double width = (1152. - 16.*(count-1)) / count;
     for (int i=0; i<count; ++i)
       tiles[tiles.size()-count+i].bounds = {64.+i*(width+16),492,width,72};

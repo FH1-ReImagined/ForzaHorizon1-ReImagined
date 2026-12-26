@@ -1,14 +1,29 @@
 // Actual camera hook: flat/menu/session-loss transitions, without guest code or a headset.
+bool mnk_mode = false;
+#define REXCVAR_QUERY(type, name) name
 #include "../../src/hooks/vr_head_pose.cpp"
 #include <cstdio>
 #include <vector>
 bool vr_cull_scale = true;
 bool forza_minimap_camera = false;
-bool active = false;
+bool active = false, online = false;
+uint32_t activity = 1;
+forza::drone::Controls keys;
+namespace forza {
+drone::Controls drone::Keyboard() { return keys; }
+void ReplayHud(bool, bool, double, double, double) {}
+bool NetworkOn() { return online; }
+bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
+  presence = activity; region = 0;
+  return true;
+}
+std::optional<LiveSessionView> LiveCurrentSession() { return std::nullopt; }
+}
 float exposure = 1;
 int exposure_writes = 0;
 namespace forza::xr {
 bool CockpitActive() { return active; }
+bool SessionRunning() { return active; }
 bool Tracing() { return false; }
 bool CockpitView(vr::HeadTransform&, float& fov, float& aspect, uint32_t& tag) {
   fov = 1.9f; aspect = 1.2f; tag = 1; return true;
@@ -65,5 +80,80 @@ int main() {
   Store32(base + camera, 0);
   { PosedView view(base, director, "view"); }
   CHECK(exposure == 1 && cull_scale == 1);
-  std::puts("camera transition cases pass");
+  // Build the actual view-zero chain without allocating an entire guest address space.
+  active = false;
+  constexpr uint32_t root = 0x104000, world = 0x105000, split = 0x106000;
+  rex::memory::view_root_address = FORZA_ADDR(0x832DF024);
+  Store32(base, root);
+  Store32(base + root + 4, root + 16);
+  Store32(base + root + 20, root + 32);
+  Store32(base + root + 32 + 252, director);
+  Store32(base + split + 8, director);
+  forza::camera::camera_world = world;
+  auto* matrix = base + director + kViewMatrix;
+  for (int i = 0; i < 16; ++i) PutFloat(matrix + i * 4, i % 5 ? 0.f : 1.f);
+  auto submit = [&] { PosedView view(base, director, "view"); };
+  auto route = [](uint16_t buttons) {
+    int16_t sticks[4]{};
+    forza::drone::Pad().Route(buttons, sticks);
+    return buttons;
+  };
+  constexpr uint16_t chord = 0xc0, movement = 0x430f;
+  CHECK(route(chord | movement) == (chord | movement));  // Default off.
+  creator_camera = true;
+  submit();
+  CHECK(route(0x20) == 0x20);  // Back still opens the map.
+  // The first fresh click after dismissal can precede the first live view.
+  auto& controller = forza::replay::ReplayController();
+  controller.BindPauseMenu(11);
+  submit();
+  controller.UnbindPauseMenu(11);
+  CHECK(route(chord) == 0);
+  submit();
+  // A second pause between views cannot turn this held click into another one.
+  controller.BindPauseMenu(12);
+  controller.UnbindPauseMenu(12);
+  CHECK(route(chord) == 0);
+  submit();
+  CHECK(route(movement | 0x30) == 0x30);
+  route(0);
+  submit();
+  // The live view turns while the detached one stays fixed. Only the former feeds the map.
+  PutFloat(matrix + 8, 1.f);
+  PutFloat(matrix + 40, 0.f);
+  { PosedView view(base, director, "view"); CHECK(LoadFloat(base, director + kViewMatrix + 40) == 1); }
+  forza_minimap_camera = true;
+  PPCContext ctx{};
+  ctx.r3.u32 = split;
+  sub_825A9D20(ctx, base);
+  auto heading = forza::minimap::heading.Read(world, forza::minimap::NowMs());
+  CHECK(heading && heading->x == 1 && heading->z == 0);
+  CHECK(route(chord) == 0);
+  submit();
+  CHECK(route(movement) == movement);
+  route(0);
+  submit();
+  keys.toggle = true;
+  submit();
+  CHECK(route(movement) == 0);  // Keyboard detach also captures camera controls.
+  for (int blocked = 0; blocked < 4; ++blocked) {
+    mnk_mode = blocked == 0;
+    online = blocked == 1;
+    activity = blocked == 2 ? 2u : 1u;  // Race.
+    vr_head_pose_test = blocked == 3;
+    submit();
+    CHECK(route(chord | movement) == (chord | movement));
+  }
+  vr_head_pose_test = false;
+  submit();
+  CHECK(route(movement) == movement);  // A held toggle cannot detach on re-entry.
+  keys.toggle = false;
+  submit();
+  keys.toggle = true;
+  submit();
+  CHECK(route(movement) == 0);
+  creator_camera = false;
+  submit();
+  CHECK(route(chord | movement) == (chord | movement));  // No stale capture after disable.
+  std::puts("camera transitions, free-roam guards, pad ownership and minimap pass");
 }
