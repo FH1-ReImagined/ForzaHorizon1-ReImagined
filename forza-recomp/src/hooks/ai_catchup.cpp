@@ -44,6 +44,9 @@
 #include "../platform/drivatar_profile.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#if FORZA_TU4
+#include "fh1_game_database.h"
+#endif
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -253,11 +256,29 @@ bool Due(uint32_t controller, double now) {
 
 }  // namespace
 
-void forza::drivatar::WorldFrame(uint8_t* base, uint64_t now, bool active, bool stepped, bool paused) {
+uint32_t forza::drivatar::PlayerClass(const PPCContext& ctx, uint8_t* base) {
+#if FORZA_TU4
+  // Same loaded car and class as the PlayerBar and discord_details.cpp. Use a
+  // copy of the guest registers, no SQL or scratch, and never cache a prior car.
+  using namespace fh1_game_database;
+  Guest g(ctx, base, 0);
+  const uint32_t player = g.Call(0x82915BE0, {});
+  const uint32_t car = g.Virtual(player, 0x78, {player});
+  const uint32_t model = Plausible(car) ? g.Call(0x826BDCB0, {car}) : 0;
+  return Plausible(model) && Read(base, model) ? g.Call(0x825E6518, {car}) : 0;
+#else
+  (void)ctx;
+  (void)base;
+  return 0;
+#endif
+}
+
+void forza::drivatar::WorldFrame(const PPCContext& ctx, uint8_t* base, uint64_t now,
+                                bool active, bool stepped, bool paused) {
   if (!Training()) return;
   const uint32_t race_type = active ? RaceType(base) : 0;
   const bool local = race_type == ac::kCareerRace || race_type == ac::kFreeRoam;
-  if (!local || stepped) Observe(base, now, local);
+  if (!local || stepped) Observe(ctx, base, now, local);
   // One small summary on entering pause, outside the active driving frame.
   static bool was_paused = false;
   if (paused && !was_paused) Save();
@@ -297,15 +318,17 @@ extern "C" REX_FUNC(sub_82C3BDB0) {
   constexpr uint32_t kConfigWithinSpawnData = 368;
   constexpr uint32_t kCopiedConfig = 376;
   constexpr uint32_t kLiveController = 1188;
-  const auto* profile = forza::drivatar::Playback();
   bool applied = false;
-  if (profile && ctx.lr == kLocalSpawnReturn && ctx.r4.u32 == forza::drivatar::kLearnedSlot &&
-      ctx.r5.u32 == ctx.r1.u32 + kSpawnData) {
+  if (forza::drivatar::Playing() && ctx.lr == kLocalSpawnReturn &&
+      ctx.r4.u32 == forza::drivatar::kLearnedSlot && ctx.r5.u32 == ctx.r1.u32 + kSpawnData) {
     const uint32_t race_type = RaceType(base);
     if (race_type == ac::kCareerRace || race_type == ac::kFreeRoam) {
       // The spawn has finished adjusting skill. The native constructor copies
       // the r5 initializer (+368 is AI config) before initializing its controller.
-      applied = ApplyLearnedProfile(forza::GuestPtr(base, ctx.r5.u32 + kConfigWithinSpawnData), *profile);
+      const auto car_class = forza::drivatar::PlayerClass(ctx, base);
+      if (const auto* profile = forza::drivatar::Playback(car_class)) {
+        applied = ApplyLearnedProfile(forza::GuestPtr(base, ctx.r5.u32 + kConfigWithinSpawnData), *profile);
+      }
     }
   }
   __imp__sub_82C3BDB0(ctx, base);

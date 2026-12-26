@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <filesystem>
 
+struct PPCContext;
+
 namespace forza::drivatar {
 
 constexpr uint32_t kMinSamples = 12;
@@ -75,8 +77,11 @@ inline Range LearnedRange(Range stock, float demand) {
 void Initialize(const std::filesystem::path& user_data_root);
 void Save();
 bool Training();
-const Profile* Playback();
-void Observe(uint8_t* base, uint64_t now, bool driving);
-void WorldFrame(uint8_t* base, uint64_t now, bool active, bool stepped, bool paused);
+bool Playing();
+// The loaded player's native class, or zero when unavailable (hooks/ai_catchup.cpp).
+uint32_t PlayerClass(const PPCContext& ctx, uint8_t* base);
+const Profile* Playback(uint32_t car_class);
+void Observe(const PPCContext& ctx, uint8_t* base, uint64_t now, bool driving);
+void WorldFrame(const PPCContext& ctx, uint8_t* base, uint64_t now, bool active, bool stepped, bool paused);
 
 }  // namespace forza::drivatar

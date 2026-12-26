@@ -79,14 +79,18 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   In shared Horizon World free roam, a Forza Live server can add up to two rivals with
   `--world-free-roam-rivals 2`. TU4 clients apply the same native-slot styles to those
   shared rivals automatically.
-- **Learned TU4 Drivatar prototype:** Set `drivatar_profile = "learn"` to sample
-  your braking and cornering during single-player free roam or career. Pausing
-  or closing the game saves counts and averages to `drivatar-profile.txt` in
-  your game user-data folder. Raw controls and routes are not saved. Set
-  `drivatar_profile = "drive"` on the next launch to apply a ready profile to
-  one local rival. This first version adjusts its native braking and cornering
-  ranges. It leaves passing and racing lines to the game and does not upload
-  the profile. Delete the file with the game closed to reset it.
+- **Learned TU4 Drivatar prototype** defaults to `off`. Set `drivatar_profile = "learn"`
+  to sample your braking and cornering in single-player free roam or career.
+  The game keeps separate counts and averages for each car class (E through R1)
+  in `drivatar-profile-v2.txt` in your game user-data folder. It saves on pause
+  or exit. The old `drivatar-profile.txt` has no class information, so it stays
+  untouched and you need to train again. No raw controls or routes are saved
+  and nothing is uploaded.
+  Set `drivatar_profile = "drive"` on the next launch. When one local rival
+  spawns, your current car's class selects its profile. An unknown class or
+  fewer than 12 samples of either kind leaves the rival's settings unchanged.
+  Only braking and cornering change, within the game's existing ranges.
+  To reset all classes, close the game and delete `drivatar-profile-v2.txt`.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,

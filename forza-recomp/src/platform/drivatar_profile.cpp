@@ -1,10 +1,12 @@
 #include "drivatar_profile.h"
 
+#include "custom_race.h"
 #include "telemetry.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <fstream>
@@ -14,6 +16,7 @@
 #include <locale>
 #include <mutex>
 #include <optional>
+#include <sstream>
 
 #if FORZA_TITLE_UPDATE == 4
 REXCVAR_DEFINE_STRING(drivatar_profile, "off", "Gameplay",
@@ -26,33 +29,55 @@ namespace {
 enum class Mode { kOff, kLearn, kDrive };
 Mode mode = Mode::kOff;  // Set before the guest is started.
 std::filesystem::path path;
-Profile player_profile;
+// Index by the game's class ID (E through R1). Never fold an unknown
+// class into a known one or infer tire grip from the car's PI.
+using Profiles = std::array<Profile, custom_race::kClasses.back().id + 1>;
+Profiles profiles{};
 std::mutex training_mutex;
 std::optional<DrivingSample> previous;
+uint32_t previous_class = 0;
 uint64_t last_sample = 0;
 bool dirty = false;
 
+bool KnownClass(uint32_t id) {
+  return id >= custom_race::kClasses.front().id && id <= custom_race::kClasses.back().id;
+}
+
 #if FORZA_TITLE_UPDATE == 4
-std::optional<Profile> ReadProfile(const std::filesystem::path& file) {
+bool ReadUnsigned(std::istream& input, uint32_t& value) {
+  // An unsigned stream extraction accepts wrapped negatives and can split
+  // "12.5" into a count of 12 and a mean of .5.
+  std::string token;
+  if (!(input >> token)) return false;
+  const auto end = token.data() + token.size();
+  const auto result = std::from_chars(token.data(), end, value);
+  return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool ReadMetric(std::istream& input, Metric& metric) {
+  return ReadUnsigned(input, metric.samples) && (input >> metric.mean) && metric.Valid();
+}
+
+std::optional<Profiles> ReadProfiles(const std::filesystem::path& file) {
   std::error_code ec;
-  if (const auto size = std::filesystem::file_size(file, ec); ec || size > 128) return {};
+  const auto size = std::filesystem::file_size(file, ec);
+  if (ec || size > 128 * custom_race::kClasses.size()) return {};
   std::ifstream input(file);
-  input.imbue(std::locale::classic());
-  const auto read_metric = [&](Metric& metric) {
-    // Reading straight into an unsigned integer accepts a wrapped negative
-    // count and can split "12.5" into a count of 12 and a mean of .5.
-    std::string count;
-    if (!(input >> count >> metric.mean)) return false;
-    const auto end = count.data() + count.size();
-    const auto result = std::from_chars(count.data(), end, metric.samples);
-    return result.ec == std::errc{} && result.ptr == end && metric.Valid();
-  };
-  std::string version;
-  Profile data;
-  if (!(input >> version) || version != "FH1Drivatar1" ||
-      !read_metric(data.braking) || !read_metric(data.cornering)) return {};
-  input >> std::ws;
-  return input.eof() ? std::optional(data) : std::nullopt;
+  Profiles data{};
+  std::string line, version;
+  uint32_t last = 0;
+  while (std::getline(input, line)) {
+    std::istringstream row(line);
+    row.imbue(std::locale::classic());
+    uint32_t id;
+    if (!(row >> version) || version != "FH1Drivatar2" || !ReadUnsigned(row, id) ||
+        !KnownClass(id) || id <= last || !ReadMetric(row, data[id].braking) ||
+        !ReadMetric(row, data[id].cornering)) return {};
+    row >> std::ws;
+    if (!row.eof()) return {};
+    last = id;
+  }
+  return last && input.eof() ? std::optional(data) : std::nullopt;
 }
 #endif
 
@@ -63,17 +88,20 @@ void Initialize([[maybe_unused]] const std::filesystem::path& root) {
   // A new launch must not inherit another root's opt-in or unsaved samples.
   mode = Mode::kOff;
   path.clear();
-  player_profile = {};
+  profiles = {};
   previous.reset();
+  previous_class = 0;
   last_sample = 0;
   dirty = false;
   const auto setting = REXCVAR_GET(drivatar_profile);
   if (setting == "learn") mode = Mode::kLearn;
   if (setting == "drive") mode = Mode::kDrive;
   if (mode == Mode::kOff) return;
-  path = root / "drivatar-profile.txt";
-  if (auto profile = ReadProfile(path)) player_profile = *profile;
-  if (mode == Mode::kDrive && !player_profile.Ready()) {
+  // The old summary pooled every class and cannot be assigned to one.
+  path = root / "drivatar-profile-v2.txt";
+  if (auto saved = ReadProfiles(path)) profiles = *saved;
+  if (Playing() && std::ranges::none_of(profiles, &Profile::Ready)) {
+    mode = Mode::kOff;
     REXLOG_INFO("Drivatar profile: no usable profile. Use learn mode first.");
   }
 #endif
@@ -81,12 +109,15 @@ void Initialize([[maybe_unused]] const std::filesystem::path& root) {
 
 bool Training() { return mode == Mode::kLearn; }
 
-const Profile* Playback() {
-  // This copy is immutable in drive mode.
-  return mode == Mode::kDrive && player_profile.Ready() ? &player_profile : nullptr;
+bool Playing() { return mode == Mode::kDrive; }
+
+const Profile* Playback(uint32_t car_class) {
+  if (!Playing() || !KnownClass(car_class)) return nullptr;
+  const auto& profile = profiles[car_class];
+  return profile.Ready() ? &profile : nullptr;
 }
 
-void Observe(uint8_t* base, uint64_t now, bool driving) {
+void Observe(const PPCContext& ctx, uint8_t* base, uint64_t now, bool driving) {
   if (!Training()) return;
   std::unique_lock lock(training_mutex, std::try_to_lock);
   if (!lock.owns_lock()) return;
@@ -108,9 +139,15 @@ void Observe(uint8_t* base, uint64_t now, bool driving) {
     previous.reset();
     return;
   }
+  const auto car_class = PlayerClass(ctx, base);
+  if (!KnownClass(car_class)) {
+    previous.reset();
+    return;
+  }
   const DrivingSample sample{position[0], position[2], std::atan2(forward[0], forward[2]),
                              physics.speed, physics.controls[1]};
-  if (previous) {
+  if (previous && previous_class == car_class) {
+    auto& player_profile = profiles[car_class];
     const Profile before = player_profile;
     Learn(player_profile, *previous, sample);
     dirty |= player_profile.braking.samples != before.braking.samples ||
@@ -119,6 +156,7 @@ void Observe(uint8_t* base, uint64_t now, bool driving) {
              player_profile.cornering.mean != before.cornering.mean;
   }
   previous = sample;
+  previous_class = car_class;
 }
 
 void Save() {
@@ -130,9 +168,14 @@ void Save() {
   temp += ".tmp." + std::to_string(stamp);
   std::ofstream output(temp);
   output.imbue(std::locale::classic());
-  output << std::setprecision(std::numeric_limits<float>::max_digits10)
-         << "FH1Drivatar1 " << player_profile.braking.samples << ' ' << player_profile.braking.mean
-         << ' ' << player_profile.cornering.samples << ' ' << player_profile.cornering.mean << '\n';
+  output << std::setprecision(std::numeric_limits<float>::max_digits10);
+  for (const auto& choice : custom_race::kClasses) {
+    const auto& profile = profiles[choice.id];
+    if (!profile.braking.samples && !profile.cornering.samples) continue;
+    output << "FH1Drivatar2 " << choice.id << ' ' << profile.braking.samples << ' '
+           << profile.braking.mean << ' ' << profile.cornering.samples << ' '
+           << profile.cornering.mean << '\n';
+  }
   output.close();
   std::error_code ec;
   if (output) std::filesystem::rename(temp, path, ec);
@@ -142,8 +185,12 @@ void Save() {
     return;
   }
   dirty = false;
-  REXLOG_INFO("Drivatar profile: saved {} braking samples and {} cornering samples",
-              player_profile.braking.samples, player_profile.cornering.samples);
+  for (const auto& choice : custom_race::kClasses) {
+    const auto& profile = profiles[choice.id];
+    if (profile.braking.samples || profile.cornering.samples)
+      REXLOG_INFO("Drivatar profile: class {} saved {} braking samples and {} cornering samples",
+                  choice.label, profile.braking.samples, profile.cornering.samples);
+  }
 }
 
 }  // namespace forza::drivatar

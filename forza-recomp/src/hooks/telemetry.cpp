@@ -44,7 +44,7 @@ extern "C" REX_FUNC(sub_823E40D8) {
   f.stepped = g_substeps.load(std::memory_order_relaxed) != substeps;
   const uint64_t now = forza::telemetry::DrivingNowMs();
   forza::telemetry::Player().Frame(now, f);
-  forza::drivatar::WorldFrame(base, now, f.loaded && !f.paused && !f.rewinding,
+  forza::drivatar::WorldFrame(ctx, base, now, f.loaded && !f.paused && !f.rewinding,
                               f.stepped, f.paused && !f.rewinding);
   forza::fm4_lap::WorldFrame(ctx, base, f.loaded && !f.paused, f.rewinding);  // an FM4 circuit's lap timer and guide
   forza::discord::WorldFrame(ctx, base);

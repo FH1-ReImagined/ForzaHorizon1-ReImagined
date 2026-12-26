@@ -6,8 +6,13 @@
 
 namespace fs = std::filesystem;
 namespace d = forza::drivatar;
+struct PPCContext { uint32_t car_class; };
+uint32_t d::PlayerClass(const PPCContext& ctx, uint8_t*) { return ctx.car_class; }
+
 namespace {
+constexpr PPCContext slow{1};  // E
 bool braking = false;
+float initial_speed = 0;
 int failures = 0;
 
 void Check(bool ok, const char* message) {
@@ -17,11 +22,12 @@ void Check(bool ok, const char* message) {
   }
 }
 
-void Pair(uint64_t now) {
+void Pair(uint64_t now, PPCContext ctx = slow, float speed = 0) {
+  initial_speed = speed;
   braking = false;
-  d::Observe(nullptr, now, true);
+  d::Observe(ctx, nullptr, now, true);
   braking = true;
-  d::Observe(nullptr, now + 100, true);
+  d::Observe(ctx, nullptr, now + 100, true);
 }
 
 std::string Contents(const fs::path& file) {
@@ -35,6 +41,7 @@ bool LocalCarPhysics(uint8_t*, CarPhysicsView& car) {
   car = {};
   car.gear = 3;
   car.speed = braking ? 13.f : 14.f;
+  if (initial_speed) car.speed = initial_speed * (braking ? .95f : 1.f);
   car.controls[1] = .5f;
   std::fill(std::begin(car.contact), std::end(car.contact), true);
   return true;
@@ -42,6 +49,7 @@ bool LocalCarPhysics(uint8_t*, CarPhysicsView& car) {
 
 bool LocalCarPose(uint8_t*, float position[3], float forward[3]) {
   position[0] = braking ? 1235.5f : 1234.f;
+  if (initial_speed) position[0] = braking ? initial_speed * .0975f : 0.f;
   position[1] = 0;
   position[2] = 879.f;
   forward[0] = braking ? .03f : 0;
@@ -58,46 +66,59 @@ int main() {
   const auto first = root / "first", second = root / "second";
   fs::create_directory(first);
   fs::create_directory(second);
-  const auto a = first / "drivatar-profile.txt", b = second / "drivatar-profile.txt";
+  const auto a = first / "drivatar-profile-v2.txt", b = second / "drivatar-profile-v2.txt";
   d::Initialize(first);
   Pair(500);
   d::Save();
-  Check(!d::Training() && !d::Playback() && !fs::exists(a) && fs::is_empty(first), "default off");
+  Check(!d::Training() && !d::Playing() && !fs::exists(a) && fs::is_empty(first), "default off");
 
 #if FORZA_TITLE_UPDATE == 4
+  const auto legacy = first / "drivatar-profile.txt";
+  const std::string pooled = "FH1Drivatar1 12 9 12 4\n";
+  std::ofstream(legacy) << pooled;
+  drivatar_profile = "drive";
+  d::Initialize(first);
+  Check(!d::Playing() && !d::Playback(1), "legacy summary has no class");
   drivatar_profile = "learn";
   d::Initialize(first);
-  Check(d::Training() && !d::Playback(), "learn only");
+  Check(d::Training() && !d::Playing() && !d::Playback(1), "learn only");
   for (uint32_t i = 0; i < d::kMinSamples; ++i) Pair(1000 + i * 400);
   d::Save();
   drivatar_profile = "drive";
   d::Initialize(first);
-  const auto* loaded = d::Playback();
+  const auto* loaded = d::Playback(1);
   Check(!d::Training() && loaded, "ready profile");
+  Check(!d::Playback(6) && !d::Playback(0) && !d::Playback(10) && !d::Playback(UINT32_MAX),
+        "untrained or unknown class stays stock");
+  Check(Contents(legacy) == pooled, "legacy file untouched");
   if (loaded) {
     Check(loaded->braking.mean == 9.f && std::abs(loaded->cornering.mean - 3.649f) < .001f,
           "measured demand");
-    // The entire persisted payload is two counts and means, with no raw samples.
+    // Each class has two counts and means, with no raw samples.
     std::ostringstream expected;
     expected.imbue(std::locale::classic());
     expected << std::setprecision(std::numeric_limits<float>::max_digits10)
-             << "FH1Drivatar1 12 9 12 " << loaded->cornering.mean << '\n';
+             << "FH1Drivatar2 1 12 9 12 " << loaded->cornering.mean << '\n';
     Check(Contents(a) == expected.str(), "canonical round trip");
   }
   d::Initialize(second);
-  Check(!d::Playback(), "missing file after ready profile");
-  for (const char* text : {"", "FH1Drivatar1 12 1 13", "FH1Drivatar1 11 9 12 4",
-                           "FH1Drivatar1 12.5 12.9", "FH1Drivatar1 -4294967284 3 12 6",
-                           "FH1Drivatar1 12 9 12 4 extra", "FH1Drivatar1 12 9 12.5"}) {
+  Check(!d::Playing() && !d::Playback(1), "missing file after ready profile");
+  for (const char* text : {"", "FH1Drivatar1 12 9 12 4", "FH1Drivatar1 1 12 9 12 4",
+                           "FH1Drivatar2 1 12 1 13", "FH1Drivatar2 0 12 9 12 4",
+                           "FH1Drivatar2 1 11 9 12 4", "FH1Drivatar2 1 12.5 12.9",
+                           "FH1Drivatar2 1 -4294967284 3 12 6", "FH1Drivatar2 1 12 9 12 4 extra",
+                           "FH1Drivatar2 1 12 9 12.5", "FH1Drivatar2 10 12 9 12 4",
+                           "FH1Drivatar2 1 12 9 12 4\nFH1Drivatar2 1 12 5 12 3",
+                           "FH1Drivatar2 1 12 9 12 4\nFH1Drivatar2 6 12"}) {
     std::ofstream(b) << text;
     d::Initialize(first);
     d::Initialize(second);
-    Check(!d::Playback(), *text ? text : "empty file");
+    Check(!d::Playing() && !d::Playback(1), *text ? text : "empty file");
   }
   fs::remove(b);
   drivatar_profile = "off";
   d::Initialize(first);
-  Check(!d::Training() && !d::Playback(), "off after drive");
+  Check(!d::Training() && !d::Playing() && !d::Playback(1), "off after drive");
 
   drivatar_profile = "learn";
   d::Initialize(first);
@@ -107,16 +128,54 @@ int main() {
   Check(!fs::exists(b), "dirty summary belongs to the previous root");
   Pair(6100);  // Starts at the previous root's last sample time.
   d::Save();
-  Check(Contents(b).starts_with("FH1Drivatar1 1 9 1 "), "fresh samples after switching roots");
+  Check(Contents(b).starts_with("FH1Drivatar2 1 1 9 1 "), "fresh samples after switching roots");
   drivatar_profile = "unknown";
   d::Initialize(first);
-  Check(!d::Training() && !d::Playback(), "unknown setting after learn");
+  Check(!d::Training() && !d::Playing() && !d::Playback(1), "unknown setting after learn");
+
+  constexpr PPCContext supercar{6};  // S
+  fs::remove(b);
+  drivatar_profile = "learn";
+  d::Initialize(second);
+  braking = false;
+  d::Observe(slow, nullptr, 7000, true);
+  braking = true;
+  d::Observe(supercar, nullptr, 7100, true);
+  Pair(7500, {0});
+  Pair(7900, {10});
+  d::Save();
+  Check(!fs::exists(b), "no pair across classes or in an unknown class");
+
+  // Same brake input and 5% speed loss over 100 ms. Integrating the mean
+  // speed gives distances of .975 and 1.95 m, hence demands of 5 and 10 m/s².
+  for (uint32_t i = 0; i < d::kMinSamples; ++i) Pair(9000 + i * 400, slow, 10);
+  d::Save();
+  const auto slow_row = Contents(b);
+  for (uint32_t i = 1; i < d::kMinSamples; ++i) Pair(15000 + i * 400, supercar, 20);
+  d::Save();
+  drivatar_profile = "drive";
+  d::Initialize(second);
+  Check(d::Playback(1) && !d::Playback(6), "each class must reach the sample minimum");
+  drivatar_profile = "learn";
+  d::Initialize(second);
+  Pair(20000, supercar, 20);
+  d::Save();
+  Check(!slow_row.empty() && Contents(b).starts_with(slow_row + "FH1Drivatar2 6 "),
+        "supercar training leaves the slow class unchanged");
+  drivatar_profile = "drive";
+  d::Initialize(second);
+  const auto* e = d::Playback(1);
+  const auto* s = d::Playback(6);
+  Check(e && s && e->braking.samples == 12 && s->braking.samples == 12 &&
+        std::abs(e->braking.mean - 5) < .001f && std::abs(s->braking.mean - 10) < .001f &&
+        std::abs(s->cornering.mean - 2 * e->cornering.mean) < .001f,
+        "E and S demands remain independent");
 #else
-  std::ofstream(b) << "FH1Drivatar1 12 9 12 4\n";
+  std::ofstream(b) << "FH1Drivatar2 1 12 9 12 4\n";
   d::Initialize(second);
   Pair(1000);
   d::Save();
-  Check(!d::Training() && !d::Playback() && Contents(b) == "FH1Drivatar1 12 9 12 4\n",
+  Check(!d::Training() && !d::Playing() && !d::Playback(1) && Contents(b) == "FH1Drivatar2 1 12 9 12 4\n",
         "disc ignores ready summary");
 #endif
   fs::remove_all(root);

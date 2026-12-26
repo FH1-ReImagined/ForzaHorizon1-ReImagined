@@ -30,7 +30,7 @@ namespace forza::fm4_lap {
 void WorldFrame(PPCContext&, uint8_t*, bool, bool) {}  // an FM4 circuit's lap timer and guide (fm4_lap_timer.cpp)
 }
 // The probe includes the world hook on both titles, without the AI hooks or profile storage.
-void forza::drivatar::WorldFrame(uint8_t* base, uint64_t, bool active, bool stepped, bool paused) {
+void forza::drivatar::WorldFrame(const PPCContext&, uint8_t* base, uint64_t, bool active, bool stepped, bool paused) {
   drivatar_frame = {drivatar_frame.calls + 1, base, active, stepped, paused};
 }
 namespace forza::telemetry {
