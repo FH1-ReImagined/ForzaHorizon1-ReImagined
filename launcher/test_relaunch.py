@@ -115,6 +115,21 @@ class RelaunchTests(unittest.TestCase):
         self.assertEqual(len(self.starts()), game.RELAUNCH_LIMIT + 1)
         self.assertIn("The game keeps restarting itself; not starting it again", self.messages)
 
+    def test_benchmark_reference_folder_is_independent_of_the_selected_save(self):
+        cfg = game.Config(self.dir / "launcher.json")
+        home = self.dir / "data"
+        cfg.advanced["data_root"] = str(home)
+        cfg.online["mode"] = "offline"
+        install = game.GameInstall(self.dir, self.dir / game.EXE)
+        xuid = "1234567890ABCDEF"
+        for mode, root in (("own", home), ("xenia", home / f"xenia-{xuid}")):
+            with self.subTest(mode=mode):
+                cfg.profile.update(mode=mode, xenia_xuid=xuid)
+                plan = game.build_plan(cfg, install, write=False, log=lambda _: None)
+                self.assertIn(f"--user_data_root={root}", plan.argv)
+                self.assertEqual(plan.env["FORZA_BENCHMARK_PROFILE"], str(home / "benchmark-profile"))
+                self.assertFalse((home / "benchmark-profile").exists())
+
     def test_restarts_spaced_over_the_window_are_not_limited(self):
         s = self.session("0")
         s.start()
@@ -139,6 +154,7 @@ class WindowPollTests(unittest.TestCase):
         session.poll.return_value = game.RELAUNCH_EXIT_CODE
         session.relaunch.return_value = relaunch_result
         win = SimpleNamespace(session=session, session_plan=None, poll=MagicMock(), play=MagicMock(),
+                              _import_ingame_graphics=MagicMock(return_value=(False, "")),
                               _prepare_crash_report=MagicMock(),
                               _close_after_game=closing, close=MagicMock())
         MainWindow._poll(win)
@@ -149,6 +165,7 @@ class WindowPollTests(unittest.TestCase):
         self.assertIs(win.session, session)
         session.cleanup.assert_not_called()
         win.poll.stop.assert_not_called()
+        win._import_ingame_graphics.assert_not_called()
 
     def test_refused_restart_ends_the_session(self):
         from unittest.mock import patch
@@ -157,6 +174,7 @@ class WindowPollTests(unittest.TestCase):
         self.assertIsNone(win.session)
         session.cleanup.assert_called_once()
         win.poll.stop.assert_called_once()
+        win._import_ingame_graphics.assert_called_once_with()
 
     def test_closing_does_not_restart_the_game(self):
         win, session = self.run_poll(True, closing=True)

@@ -38,6 +38,45 @@ int main() try {
     rejected = true;
   }
   assert(rejected);
+  // A redirected reference folder or output folder must never reach a player save.
+  const auto player = root / "player";
+  fs::create_directory(player);
+  const auto redirect = root / "redirect";
+  std::error_code link_error;
+  fs::create_directory_symlink(source, redirect, link_error);
+  if (!link_error) {
+    rejected = false;
+    try {
+      FindBenchmarkSeed(redirect);
+    } catch (const std::runtime_error &) {
+      rejected = true;
+    }
+    assert(rejected);
+    fs::remove(redirect);
+    fs::create_directory_symlink(player, redirect);
+    rejected = false;
+    try {
+      CopyBenchmarkSeed(seed, redirect / "recaro-test");
+    } catch (const std::runtime_error &) {
+      rejected = true;
+    }
+    assert(rejected);
+    assert(fs::is_empty(player));
+    fs::remove(redirect);
+    // A linked DLC root must not turn a writable save into an "immutable" hard link.
+    std::ofstream(player / "save") << "career";
+    const auto title = source / "0000000000000000" / "4D5309C9";
+    fs::create_directory(title);
+    fs::create_directory_symlink(player, title / "00000002");
+    rejected = false;
+    try {
+      forza::benchmark::LinkPackages(source, root / "redirected-dlc");
+    } catch (const std::runtime_error &) {
+      rejected = true;
+    }
+    assert(rejected);
+    assert(fs::hard_link_count(player / "save") == 1);
+  }
   fs::create_directories(root / "empty");
   rejected = false;
   try {

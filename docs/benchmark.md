@@ -22,6 +22,23 @@ benchmark-profile/
     ...other files in the saved profile...
 ```
 
+## How the race starts
+
+After the restart the game loads single player, and the benchmark waits until Recaro Rush is listed among the world's
+events. It asks for the event once the game draws smoothly: at least 8 seconds after the event appeared, and with no
+frame over 1 second during the last 10 seconds. On a PC
+that already draws smoothly it asks at 8 seconds. While shaders are still being built it can wait a minute or more,
+and at most 2 minutes after the event appeared it asks anyway. The run gives up if no frame comes for 60 seconds, if
+the event is not requested within 15 minutes of the start, or if the race has not started within 30 minutes.
+
+On a laptop with a 10th-generation Intel UHD (Direct3D 12, every run from an empty shader cache, no prebuild), the race
+loaded in 3 of 3 runs with this wait (it waited 66-79 seconds) and in 0 of 3 when the event was asked for at 8
+seconds.
+
+On Windows with Direct3D 12 (not ReGPU), a race that never started (`benchmark_start_timeout`) without the launcher's
+shader prebuild ends with a line pointing to **Setup > Build > Prebuild shaders** (#725): with the prebuild the first
+start has no burst of shader builds to wait for.
+
 ## Comparing settings
 
 Hold output resolution and frame cap constant when comparing other settings. Warm the route once before recording comparisons. Settling time does not precompile all shaders, and race traffic and collisions can vary even with the same save.
@@ -34,9 +51,10 @@ Each run writes an independent profile and its reports under `user_data_root/ben
 
 - `session.txt`: route, output size, AA/upscaler and frame cap.
 - `frames.csv`: elapsed time and each measured frame interval, in milliseconds.
-- `result.json`: validity, timing summary and stall counts.
+- `result.json`: validity, timing summary and stall counts, and how the event was requested (`start_request`,
+  `start_held_seconds`, `start_requests`, `start_refused`, `start_not_asked`).
 
-Writable profiles are copied byte-for-byte; no profile is hard-linked. Installed DLC packages may be hard-linked as immutable inputs. No downloaded profile, game assets or screenshots are needed in the source repository.
+Writable profiles are copied byte-for-byte. Only installed DLC packages may be hard-linked as immutable inputs. Use ordinary directories for `benchmark-profile`, `benchmarks` and the DLC tree. Staging refuses symbolic links and Windows junctions in those locations. No downloaded profile, game assets or screenshots are needed in the source repository.
 
 On Windows, the DLC setup uses extended filesystem paths. Adding the benchmark's
 timestamped directory to a deep DLC installation can exceed the traditional 260-character
@@ -53,9 +71,62 @@ log records TU4 and 21 DLC packages despite the report form saying none. The log
 no timezone or game commit, so its timestamp cannot establish whether the installed
 binary contained #399. It does not establish a separate no-DLC failure.
 
+## The event's request (#725)
+
+`FORZA_BENCHMARK_REQUEST` (testing) chooses how the benchmark asks for its event
+(`forza-recomp/src/platform/benchmark_start.h`). Unset, empty or unknown values mean `gate`:
+
+| Value | What it does |
+| --- | --- |
+| `gate` (the default) | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared. With drawing already steady it asks at 8 s |
+| `fixed` | Asks 8 s after the event appeared, as before #725 |
+| `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice; a try skipped because the event's script is busy counts as one. It does not help a cold Direct3D 12 start: there the script sits at status 5 and takes no request, so every try is skipped |
+| `both` | The gate and asking again |
+
+Each decision is logged:
+
+- `BENCHMARK: request held: drawing not steady yet (gap X s)`, every 10 s while the gate holds;
+- `BENCHMARK: request released: drawing steady for 10 s (held N s)`, or
+  `BENCHMARK: request no longer held: drawing not steady N s after the event appeared (gap X s)`;
+- `BENCHMARK: fixed event FR02 requested (request <value>)`, or `BENCHMARK: fixed event FR02 rejected (N time(s) so
+  far)` every 10 s while the first request is refused (it is tried again on every tick, as before);
+- `BENCHMARK: the event's load began N s after the request (<state>)`: the world went from the request's pause to a
+  loading screen (`menu or loading`, `loading`: the Wheel lines' states, `src/platform/driving_gate.h`) or straight to
+  the road, or the event is no longer listed;
+- `BENCHMARK: fixed event FR02 requested again (still paused after N s): taken` or `...: refused`, and
+  `BENCHMARK: fixed event FR02 not asked again (still paused after N s): the event's script is at status N`;
+- `BENCHMARK: no load N s after the request: paused for N s, the event's script at status S` (or the world's state
+  instead of "paused"), every 30 s from 30 s after the request until the load begins;
+- `BENCHMARK: not asking again: the loading state is unknown (FORZA_WHEEL_DRIVING_GATE=0)`: that setting stops the
+  pad polls that tell a loading screen, so `retry` does not ask again;
+- `BENCHMARK: event script XXXXXXXX: status N, F frame(s), top ... (handler ...)`, with each request and with the
+  thread dumps 2 and 10 minutes after the request.
+
+The result line ends with the value, the gate's hold (0 without the gate) and the requests taken, refused and not
+asked: `BENCHMARK: invalid (benchmark_start_timeout) 0.0 FPS, 1% low 0.0; request both, held 23 s, taken 1, refused 0,
+not asked 2; report ...`. `result.json` has the same as `start_request`, `start_held_seconds`, `start_requests`,
+`start_refused` and `start_not_asked`.
+
+What the guest calls do (Title Update 4):
+
+- sub_8296B130 marks the activity chosen (`+0x2C`), runs its one-time setup once (guarded by `+0x2F`), clears the
+  route if it points at this event, and passes the event's name on.
+- sub_82997058 writes three of the script's variables and hands the request to the activity's state machine
+  (`activity + 0x164`). Its script coroutine (`+0x2C`) takes "load_into_event" / "enter" only while its status
+  (`+0x1C`) is 0: it pushes the state's handler and sets the status to 1 (sub_82F10990, sub_82F108A8). Otherwise it
+  returns 0.
+- The status goes back to 0 when the coroutine's last handler ends (sub_82F11078). At 0, a request takes the same path
+  as the first.
+- The VM step (sub_82F111F0) moves the status from 1 (start) to 2, which waits for a condition (sub_82F13040), then
+  through 3 and 4 to 5, which runs the state's handler (sub_82F106A8) until it yields a result. A healthy request
+  waits at 2 until the game removes the activity for the load (3.2 s on Linux). The stuck cold Direct3D 12 starts
+  went past 2 and sat at 5 for 30 minutes: inside the handler, where no request is taken.
+
+Asking again reads the status first. When it is not 0, it makes neither call, so nothing in the game changes.
+
 ## Focused tests
 
-Compile and run `forza-recomp/tests/benchmark_stats_test.cpp` and `benchmark_profile_test.cpp` as standalone C++20 programs. They check time-weighted FPS, percentile/1% low behavior, real stalls, invalid samples and save-copy independence. End-to-end validation additionally needs the user's TU4 game data and a disposable saved profile.
+Compile and run `forza-recomp/tests/benchmark_stats_test.cpp`, `benchmark_profile_test.cpp` and `benchmark_start_test.cpp` (the start's limits, the request switch, the gate, the hold, loading, asking again and the prebuild line; `-I forza-recomp/src`) as standalone C++20 programs. They check time-weighted FPS, percentile/1% low behavior, real stalls, invalid samples and save-copy independence. End-to-end validation additionally needs the user's TU4 game data and a disposable saved profile.
 
 With the pinned ReXGlue SDK installed, the focused CMake suite also runs the
 actual title-selection hook against synthetic guest memory and checks controller

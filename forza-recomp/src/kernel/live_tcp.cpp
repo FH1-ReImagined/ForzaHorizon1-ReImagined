@@ -99,7 +99,7 @@ struct SocketSend {
 // next send or recv gets the error).
 bool TitleWaiting(uint32_t handle, sock::Handle fd) {
   const auto title = TitleOf(handle);
-  if (!title) return false;
+  if (!title || !NetworkOn()) return false;
   std::lock_guard<std::mutex> lock(title->mutex);
   uint32_t error = 0;
   return title->stream.Flush(SocketSend{fd, &error}) == LspTitleStream::kWouldBlock;
@@ -131,19 +131,31 @@ bool IsOurs(uint32_t handle) {
   return (handle & 0xFFFF0000) == kHandleBase && Fd(handle) != sock::kInvalid;
 }
 
+void Disconnect() {
+  std::lock_guard<std::mutex> lock(mutex);
+  for (const auto& [handle, fd] : fds) shutdown(fd, 2);
+  titles.clear();
+}
+
 uint32_t Socket() {
+  if (!NetworkOn()) return uint32_t(Fail(kENotConn));
   sock::Startup();
   sock::Handle fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd == sock::kInvalid) return uint32_t(Fail(sock::LastError()));
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
   std::lock_guard<std::mutex> lock(mutex);
+  if (!NetworkOn()) {
+    sock::Close(fd);
+    return uint32_t(Fail(kENotConn));
+  }
   uint32_t handle = kHandleBase + (next_handle++ & 0xFFFF);
   fds[handle] = fd;
   return handle;
 }
 
 int32_t Connect(uint32_t handle, uint32_t ip, uint16_t port) {
+  if (!NetworkOn()) return Fail(kENotConn);
   sock::Handle fd = Fd(handle);
   if (fd == sock::kInvalid) return Fail(kENotSock);
   uint32_t server_ip;
@@ -157,6 +169,7 @@ int32_t Connect(uint32_t handle, uint32_t ip, uint16_t port) {
     port = http_port;
     if (forza::live_auth::Ready()) {
       std::lock_guard<std::mutex> lock(mutex);
+      if (!NetworkOn()) return Fail(kENotConn);
       titles[handle] = std::make_shared<Title>();
     }
   }
@@ -164,8 +177,12 @@ int32_t Connect(uint32_t handle, uint32_t ip, uint16_t port) {
   a.sin_family = AF_INET;
   a.sin_port = htons(port);
   a.sin_addr.s_addr = htonl(ip);
-  if (connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) return 0;
-  return Fail(sock::LastError());
+  const int result = connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+  if (!NetworkOn()) {
+    shutdown(fd, 2);
+    return Fail(kENotConn);
+  }
+  return result == 0 ? 0 : Fail(sock::LastError());
 }
 
 int32_t Ioctl(uint32_t handle, uint32_t cmd, uint8_t* arg) {
@@ -185,6 +202,7 @@ int32_t Ioctl(uint32_t handle, uint32_t cmd, uint8_t* arg) {
 }
 
 int32_t Send(uint32_t handle, const uint8_t* data, uint32_t size) {
+  if (!NetworkOn()) return Fail(kENotConn);
   sock::Handle fd = Fd(handle);
   if (fd == sock::kInvalid) return Fail(kENotSock);
   if (const auto title = TitleOf(handle)) {
@@ -203,6 +221,7 @@ int32_t Send(uint32_t handle, const uint8_t* data, uint32_t size) {
 }
 
 int32_t Recv(uint32_t handle, uint8_t* data, uint32_t size) {
+  if (!NetworkOn()) return Fail(kENotConn);
   sock::Handle fd = Fd(handle);
   if (fd == sock::kInvalid) return Fail(kENotSock);
   TitleWaiting(handle, fd);  // the rest of a request the answer waits for
@@ -275,6 +294,7 @@ int32_t Select(uint8_t* base, uint32_t readfds, uint32_t writefds, uint32_t exce
   const auto start = std::chrono::steady_clock::now();
   std::vector<uint32_t> ready[3];
   for (;;) {
+    if (!NetworkOn()) return Fail(kENotConn);
     bool waiting = false;
     for (size_t i = 0; i < polls.size(); ++i) {
       polls[i].revents = 0;
@@ -291,8 +311,12 @@ int32_t Select(uint8_t* base, uint32_t readfds, uint32_t writefds, uint32_t exce
                                   .count();
       left = int(std::max<int64_t>(0, wait_ms - elapsed));
     }
-    const int slice = waiting ? (left < 0 ? 10 : std::min(10, left)) : left;
+    // shutdown wakes connected sockets. A socket still opening may need a timed poll to
+    // observe the user's disconnect, even when the guest supplied an infinite timeout.
+    const int interval = waiting ? 10 : 250;
+    const int slice = left < 0 ? interval : std::min(interval, left);
     const int n = sock::Poll(polls.data(), polls.size(), slice);
+    if (!NetworkOn()) return Fail(kENotConn);
     if (n < 0) return Fail(sock::LastError());
     for (auto& r : ready) r.clear();
     for (size_t i = 0; i < polls.size(); ++i) {
@@ -308,7 +332,7 @@ int32_t Select(uint8_t* base, uint32_t readfds, uint32_t writefds, uint32_t exce
       if (hit) ready[s].push_back(owners[i].second);
     }
     const bool any = !ready[0].empty() || !ready[1].empty() || !ready[2].empty();
-    if (any || !waiting || left == 0) break;
+    if (any || (!waiting && n > 0) || left == 0 || (n == 0 && slice == left)) break;
   }
   WriteSet(base, readfds, ready[0]);
   WriteSet(base, writefds, ready[1]);

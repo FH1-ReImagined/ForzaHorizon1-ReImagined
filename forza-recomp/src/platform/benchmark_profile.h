@@ -18,16 +18,28 @@ inline std::filesystem::path BenchmarkFilePath(const std::filesystem::path &path
 #endif
 }
 
-// Only immutable installed DLC is hard-linked. Writable saves use CopyProfiles.
+// Windows reports a directory junction as "other", not as a symbolic link.
+inline bool UnsafeBenchmarkEntry(std::filesystem::file_status status) {
+  return std::filesystem::is_symlink(status) || std::filesystem::is_other(status);
+}
+
+// Only immutable installed DLC is hard-linked. Writable saves use CopyBenchmarkSeed.
 inline void LinkPackages(const std::filesystem::path &source,
                          const std::filesystem::path &destination) {
   namespace fs = std::filesystem;
   const auto from = BenchmarkFilePath(source), to = BenchmarkFilePath(destination);
-  const auto packages = from / "0000000000000000" / "4D5309C9" / "00000002";
-  if (!fs::is_directory(packages)) return;
+  const auto owner = from / "0000000000000000";
+  const auto title = owner / "4D5309C9";
+  const auto packages = title / "00000002";
+  constexpr auto unsafe = "DLC package folder contains a link or special file";
+  for (const auto& component : {owner, title, packages}) {
+    const auto status = fs::symlink_status(component);
+    if (UnsafeBenchmarkEntry(status)) throw std::runtime_error(unsafe);
+    if (!fs::is_directory(status)) return;
+  }
   for (const auto &item : fs::recursive_directory_iterator(packages)) {
-    if (item.is_symlink())
-      throw std::runtime_error("DLC package folder contains a symbolic link");
+    if (UnsafeBenchmarkEntry(item.symlink_status()))
+      throw std::runtime_error(unsafe);
     const auto target = to / item.path().lexically_relative(from);
     if (item.is_directory())
       fs::create_directories(target);
@@ -52,10 +64,10 @@ inline BenchmarkSeed FindBenchmarkSeed(const std::filesystem::path& path) {
     return name.size() == 16 && name != "0000000000000000" &&
            name.find_first_not_of("0123456789ABCDEFabcdef") == std::string::npos;
   };
-  if (fs::is_symlink(root) || !fs::is_directory(root)) throw std::runtime_error(missing);
+  if (!fs::is_directory(fs::symlink_status(root))) throw std::runtime_error(missing);
   const auto identity = root / "profile-xuid.txt";
   std::string xuid, trailing;
-  if (fs::is_symlink(identity)) throw std::runtime_error(missing);
+  if (!fs::is_regular_file(fs::symlink_status(identity))) throw std::runtime_error(missing);
   std::ifstream in(identity);
   if (!(in >> xuid) || !is_xuid(xuid) || (in >> trailing)) throw std::runtime_error(missing);
   fs::path save;
@@ -66,8 +78,8 @@ inline BenchmarkSeed FindBenchmarkSeed(const std::filesystem::path& path) {
     const auto candidate = content / "ForzaProfile";
     const auto profile = candidate / "ForzaProfile";
     for (const auto& component : {owner.path(), title, content, candidate, profile})
-      if (fs::is_symlink(component))
-        throw std::runtime_error("The benchmark reference save contains a symbolic link.");
+      if (UnsafeBenchmarkEntry(fs::symlink_status(component)))
+        throw std::runtime_error("The benchmark reference save contains a link or special file.");
     if (!fs::is_regular_file(profile) || !fs::file_size(profile)) continue;
     if (!save.empty())
       throw std::runtime_error("The benchmark reference folder must contain one profile.");
@@ -82,10 +94,16 @@ inline BenchmarkSeed FindBenchmarkSeed(const std::filesystem::path& path) {
 inline void CopyBenchmarkSeed(const BenchmarkSeed& seed, const std::filesystem::path& destination) {
   namespace fs = std::filesystem;
   const auto to = BenchmarkFilePath(destination);
-  if (fs::exists(to)) throw std::runtime_error("Benchmark destination already exists");
+  const auto parent = to.parent_path();
+  if (!parent.empty()) {
+    if (UnsafeBenchmarkEntry(fs::symlink_status(parent)))
+      throw std::runtime_error("The benchmark output folder must be a real directory.");
+    fs::create_directories(parent);
+  }
+  if (!fs::create_directory(to)) throw std::runtime_error("Benchmark destination already exists");
   for (const auto& item : fs::recursive_directory_iterator(seed.save)) {
-    if (item.is_symlink())
-      throw std::runtime_error("The benchmark reference save contains a symbolic link.");
+    if (UnsafeBenchmarkEntry(item.symlink_status()))
+      throw std::runtime_error("The benchmark reference save contains a link or special file.");
     const auto target = to / item.path().lexically_relative(seed.root);
     if (item.is_directory())
       fs::create_directories(target);

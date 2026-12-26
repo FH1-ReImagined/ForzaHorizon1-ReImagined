@@ -57,7 +57,8 @@ TODO(trailer): there is no trailer yet. When one exists, add a "## Trailer" sect
 > **Official links.** The only official sources are this GitHub organization
 > ([FH1-ReImagined](https://github.com/FH1-ReImagined)), [forza.dyotson.dev](https://forza.dyotson.dev) and the
 > [Discord](https://discord.gg/yu7zScdcWw). ReImagined never ships prebuilt game files or zip downloads of the
-> game, from this repository or from any other. A download that claims to be the game is not from the project.
+> game, from this repository or from any other. The only zip we upload to a launcher release is the
+> portable launcher, with no game files in it. A download that claims to be the game is not from the project.
 > Check the launcher you downloaded against `SHA256SUMS` ([how](#install-with-the-launcher)).
 
 **Forza Horizon 1: ReImagined** runs **Forza Horizon (Xbox 360)** natively on Windows and Linux.
@@ -172,12 +173,14 @@ This is the way to install. The launcher builds the game on your machine from yo
 
 2. In Setup, **Game files**: your disc image, Games on Demand package, or an extracted folder. **Updates & DLC**: Title Update 4 and your DLC folder, if you have them.
 3. **Build.** The launcher generates the game from your copy and compiles it. A measured build at 4 jobs on an 8-core PC took about 4.6 minutes ([`docs/launcher.md`](docs/launcher.md)). It can be cancelled and resumed, and it runs again only when something changed.
-4. **Prebuild shaders** (optional, Vulkan). This builds pipelines from your own game files before you play, so the first visit to a place stutters less. The launcher offers it again after a driver, launcher or graphics-setting change. [`docs/shader_prebuild.md`](docs/shader_prebuild.md)
+4. **Prebuild shaders** (Vulkan: recommended; also Direct3D 12 with a game build newer than 0.4.4). This builds pipelines from your own game files before you play, so the first visit to a place stutters less. The launcher offers it again after a driver, launcher or graphics-setting change. [`docs/shader_prebuild.md`](docs/shader_prebuild.md)
 5. **Play.** Settings cover display, controls, audio, online, profile and advanced options. **Saves** is the backup and profile editor.
 
 Details: [`docs/launcher.md`](docs/launcher.md).
 
 To keep a copy's settings, saves and game files all in one folder next to the launcher (on a USB drive, for example), put an empty `portable.txt` next to `forza-launcher`: they go into a `recompdata` folder there, and the first start copies your saves and settings from the usual folders ([details](docs/launcher.md#one-data-folder-portable-mode-786)).
+
+On Windows, each release also has a portable zip, `ForzaHorizon1-ReImagined-<version>-Windows-x64.zip`: the same launcher, with `portable.txt` already in it. Unpack it anywhere and start `forza-launcher.exe`. [RecompLauncher](https://github.com/elripalda/RecompLauncher) can install and update this zip for you ([details](docs/launcher.md#recomplauncher-and-portable-mode-1012)).
 
 To verify a download when its release includes `SHA256SUMS`, download that file from the
 same release. On Windows, run `certutil -hashfile .\YourDownloadedSetup.exe SHA256` or, in
@@ -202,7 +205,7 @@ Open problems: slow frame rates on low-end CPUs, NVIDIA stutter and artifacts, a
 <details>
 <summary>The full list</summary>
 
-- **Low-end CPUs and the Steam Deck.** Free roam is about 15–20 fps on a Deck and about 15–25 fps on a 4-core laptop or an integrated GPU. Big races are slower. Use 30 fps. Work is in progress ([#45](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/45), [#140](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/140), [#263](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/263), [#268](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/268)).
+- **Low-end CPUs and the Steam Deck.** Free roam is about 15–20 fps on a Deck and about 15–25 fps on a 4-core laptop or an integrated GPU; a 10th-generation Intel UHD gets about 7 fps at best ([#640](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/640)). Big races are slower. Use 30 fps. Work is in progress ([#45](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/45), [#140](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/140), [#263](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/263), [#268](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/268)).
 - **NVIDIA.** Stutter on Vulkan with a warm shader cache ([#49](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/49), [#158](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/158)), green texture glitches ([#106](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/106)), flicker and coloured artifacts at render scale 3 ([#47](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/47)), and flicker and greenish reflections on Direct3D 12 ([#46](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/46)). On Windows, **Settings > Graphics > Graphics API** should stay on Vulkan unless you are comparing. Some fast NVIDIA PCs also report the game barely using the machine ([#181](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/181), [#34](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/34)).
 - **Crashes.** A bad guest read during a race is still open ([#83](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/83)). Quitting to the title screen can crash ([#262](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/262)). Alt-tab on some NVIDIA systems aborts the game ([#221](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/221)). A race crash that exited with code 134 ([#182](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/182)) is fixed in 0.1.28; if you still hit it, comment there. Flashing or black video is still open on some AMD and Intel machines ([#91](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/91), [#114](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/114)).
 - **Title Update 4 and the base game do not share rooms.** A TU4 game only meets other TU4 players. A profile that has been saved on TU4 is refused by the base game ("MISSING TITLE UPDATE"). [`docs/dlc.md`](docs/dlc.md#online-20)
@@ -248,7 +251,7 @@ These numbers are from one machine, a Ryzen 7 7800X3D with a Radeon RX 9060 XT (
 | 120 | 115.2 fps | 75.7 fps |
 | 144 | 111.5 fps | 70.1 fps |
 
-Steam Deck players report about 15–20 fps in free roam, and less in a big race ([#45](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/45), [#140](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/140)). A Deck test of 0.1.27 was about 17 fps in free roam and about 8 fps in an 8-car race. 4-core laptops and integrated GPUs report about 15–25 fps ([#263](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/263), [#268](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/268)). The launcher's Deck preset is render scale 1 with AMD FSR 1, 30 fps (40 with the screen at 40 Hz), Scene anti-aliasing Off and Console detail. Higher render scales and 60 fps cost more than the Deck has to spare. Install, settings, controls and suspend: [`docs/steam_deck.md`](docs/steam_deck.md).
+Steam Deck players report about 15–20 fps in free roam, and less in a big race ([#45](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/45), [#140](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/140)). A Deck test of 0.1.27 was about 17 fps in free roam and about 8 fps in an 8-car race. 4-core laptops and integrated GPUs report about 15–25 fps ([#263](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/263), [#268](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/268)). A 10th-generation Intel UHD is far slower: it runs free roam at about 7 fps on Direct3D 12 even with the 540p 3D scene and Scene anti-aliasing Off, and Intel's legacy drivers crash on Vulkan at start (reports cover builds up to 31.0.101.2135), so the launcher uses Direct3D 12 on 31.0.101.2114 up to 2140; with Intel's driver 31.0.101.2141 Vulkan ran on that laptop at about 7.7 fps in the benchmark at the 540p scene with anti-aliasing off (6.0 on Direct3D 12's default ROV path; one memory module, single channel), and the launcher uses Vulkan from that build on ([#640](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/640), [#1065](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/1065)). The launcher's Deck preset is render scale 1 with AMD FSR 1, 30 fps (40 with the screen at 40 Hz), Scene anti-aliasing Off and Console detail. Higher render scales and 60 fps cost more than the Deck has to spare. Install, settings, controls and suspend: [`docs/steam_deck.md`](docs/steam_deck.md).
 
 Shader prebuild and the shader-cache fixes shipped in 0.1.28. Further CPU savings for 4-core systems are in testing ([#45](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/45)). [`docs/shader_prebuild.md`](docs/shader_prebuild.md) · [`docs/perf.md`](docs/perf.md)
 
@@ -304,23 +307,23 @@ Support pays for the public server and hosting costs. It never buys builds, game
 
 ## Privacy
 
-The launcher and the game have no analytics or telemetry. With the default settings, the game plays online on the project's public server, the launcher shares shader lists with that server and asks it for your co-op campaign results after you play, checks GitHub for launcher updates, and the game shows your activity in Discord. The Windows installer's **Online features** option, or the question the launcher asks the first time it opens on Linux, turns all of that off, and each feature can be turned off on its own in the launcher. What each one sends, what the public server keeps and for how long, and what is public: [`PRIVACY.md`](PRIVACY.md).
+The launcher and the game have no analytics or telemetry. With the default settings, the game plays online on the project's public server, the launcher shares shader lists with that server and asks it for your co-op campaign results after you play, checks GitHub for launcher updates, and the game shows your activity in Discord. The Windows installer's **Online features** option, or the question the launcher asks the first time it opens on Linux or from the Windows portable zip, turns all of that off, and each feature can be turned off on its own in the launcher. What each one sends, what the public server keeps and for how long, and what is public: [`PRIVACY.md`](PRIVACY.md).
 
 ## Code signing policy
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
-What we sign: the Windows launcher `forza-launcher.exe`, the installer `ForzaHorizon1-ReImagined-Setup-<version>.exe` and its uninstaller `unins000.exe`. They are built by GitHub Actions from this repository ([release workflow](.github/workflows/release.yml)), and a maintainer approves each release by hand before it is signed.
+What we sign: the Windows launcher `forza-launcher.exe`, the installer `ForzaHorizon1-ReImagined-Setup-<version>.exe` and its uninstaller `unins000.exe`. They are built by GitHub Actions on GitHub-hosted runners from this repository ([release workflow](.github/workflows/release.yml)), and a maintainer approves each release by hand before it is signed. Releases published before SignPath Foundation's release certificate is in place are not signed.
 
-What we don't sign: third-party files we ship (Python, Qt/PySide6, SDL2, the Microsoft Visual C++ runtime) are included as their publishers released them, with the publishers' own signatures where they have one. `forza.exe`, which the launcher builds on your PC from your own copy of the game, is never signed by us. The Linux packages are not code-signed; check them against `SHA256SUMS` (see [Install with the launcher](#install-with-the-launcher)).
+What we don't sign: the third-party files in the Windows packages are included as their publishers released them, with the publishers' own signatures where they have one. They are Python and its libraries, Qt/PySide6, SDL2, and the Microsoft Visual C++ runtime and its installer. The SDK the launcher builds the game with (`sdk-overlay/` in the packages) is not signed either. The same workflow builds it from [ReIGlue](https://github.com/FH1-ReImagined/ReIGlue), the project's fork of ReXGlue, except the OpenXR loader on Windows, which is Khronos' released DLL. It holds, among other libraries, SDL3, FFmpeg, glslang, the OpenXR loader, the Tracy profiler client and AMD FidelityFX code, and `rexgpu-xenos.dll` has NVIDIA's DLSS (NGX) loader library linked in, under NVIDIA's license (see [`NOTICE.md`](NOTICE.md) and [`docs/native_dlss.md`](docs/native_dlss.md)). `forza.exe`, which the launcher builds on your PC from your own copy of the game, is never signed by us. The Linux packages are not code-signed; check them against `SHA256SUMS` (see [Install with the launcher](#install-with-the-launcher)).
 
 Team roles:
-- Committers and reviewers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919)
-- Approvers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919)
+- Committers and reviewers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919). They are the repository's administrators: only they can change `main` without another person's review, and only they can create release tags (`v*`).
+- Approvers: [Dyotson](https://github.com/Dyotson), [soconnor0919](https://github.com/soconnor0919). An approver approves each release signing request in SignPath.
 
-Pull requests from people outside this team are reviewed by a team member before they are merged.
+Pull requests from people outside this team are reviewed by a team member before they are merged: the `main` ruleset requires the code owner's approval ([`CODEOWNERS`](.github/CODEOWNERS)), and only the two administrators can override it.
 
-Privacy: see our [privacy policy](PRIVACY.md).
+Privacy: see our [privacy policy](PRIVACY.md). It says what the launcher and the game send, and it names the third-party services involved (GitHub, playit.gg, Discord, Microsoft) with links to their own policies. The Windows installer shows it right after the license, before any setting, and has an "Online features" option that turns off what the launcher and the game send on their own. The downloads the policy lists (such as the DLSS runtime and the build tools) are not part of that option.
 
 ## License
 

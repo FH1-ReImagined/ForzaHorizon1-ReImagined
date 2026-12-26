@@ -180,7 +180,7 @@ class VcRedistPinTests(unittest.TestCase):
         """Inno Setup reads any line that starts with "[" as a section tag, also inside [Code] ("Invalid section
         tag" when compiling)."""
         text = ISS.read_text(encoding="utf-8")
-        sections = {"Setup", "Messages", "Tasks", "Files", "Icons", "Run", "UninstallDelete", "Code"}
+        sections = {"Setup", "Messages", "Tasks", "InstallDelete", "Files", "Icons", "Run", "UninstallDelete", "Code"}
         for n, line in enumerate(text.splitlines(), 1):
             if line.lstrip().startswith("["):
                 self.assertIn(line.strip().strip("[]"), sections, f"installer.iss:{n}: {line}")

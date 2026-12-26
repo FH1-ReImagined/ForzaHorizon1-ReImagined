@@ -30,7 +30,7 @@ class ResultsPage {
   static constexpr uint32_t kPink = 0xff007a, kSecondary = 0xcac2c8;
   static constexpr float kTilt = .05236f;
   std::array<Donor, kCard + 1> donors_;
-  std::optional<uint32_t> previous_background_effect_;
+  native_pause_backdrop::SceneBlurRequest scene_blur_;
   Donor footer_;
   uint32_t button_bar_ = 0;
   std::vector<FooterTransform> footer_transforms_;
@@ -156,6 +156,11 @@ class ResultsPage {
       if (!Label(ui, donor, nodes[2], {160, 274, 940, 52}, 24, view_.status))
         return false;
       keep.push_back(nodes[2]);
+      if (!view_.advice.empty()) {
+        if (!Label(ui, donor, nodes[3], {160, 330, 940, 44}, 18, view_.advice, kSecondary))
+          return false;
+        keep.push_back(nodes[3]);
+      }
     }
     return donor.Isolate(ui, keep);
   }
@@ -325,7 +330,7 @@ public:
     for (auto& donor : donors_)
       if (!donor.retained_ancestry.empty()) donor.SetVisible(ui, visible);
     fh1_menu_widgets::SetOwnerSceneBlur(ui.base, donors_[kCard].owner,
-                                      previous_background_effect_, visible);
+                                      scene_blur_, visible);
     ui.Show(footer_.presentation, button_bar_, visible);
     if (visible) LayoutFooter(ui);
   }
@@ -346,7 +351,7 @@ public:
 
   void Release(Native& ui, bool restore) {
     fh1_menu_widgets::SetOwnerSceneBlur(ui.base, donors_[kCard].owner,
-                                      previous_background_effect_, false);
+                                      scene_blur_, false);
     if (restore) {
       LayoutFooter(ui, true);
       for (const auto& [node, visible] : stock_visibility_)

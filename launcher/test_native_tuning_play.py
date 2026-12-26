@@ -116,6 +116,16 @@ class TuningPlayTests(unittest.TestCase):
         self.refresh()
         self.assertTrue(self.page.tuning_notice.isHidden())
 
+    def test_disc_pressure_support_needs_no_prepared_update(self):
+        self.cfg.settings["forza_car_tuning"] = True
+        self.cfg.d["tu_package"] = ""
+        tuning_status.write(self.root, tuning_status.failure("disc_pressure", "", ""))
+        self.refresh()
+        self.assertTrue(self.page.tuning_notice.isHidden())
+        self.assertTrue(self.page.tuning_setup.isHidden())
+        self.assertFalse((self.root / "update-native").exists())
+        self.assertTrue(self.page.play.isEnabled())
+
     def test_invalid_status_falls_back_to_safe_help(self):
         self.cfg.settings["forza_car_tuning"] = True
         (self.root / tuning_status.FILE).write_text('{"schema":1,"reason":[]}', encoding="utf-8")

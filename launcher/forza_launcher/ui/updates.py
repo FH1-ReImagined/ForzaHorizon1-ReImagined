@@ -101,6 +101,14 @@ class UpdateCard(QWidget):
             row.addWidget(button)
         row.addStretch()
         lay.addLayout(row)
+        # RecompLauncher manages this copy (updater.managed): updates come from RecompLauncher, so this card says so
+        # and offers nothing to check, download or install. Every other copy: the card as it always was.
+        updater.record_managed()        # a start by RecompLauncher: kept in its data folder for later starts
+        self.managed = updater.managed()
+        if self.managed:
+            self.message.setText(updater.MANAGED_TEXT)
+            for widget in (self.automatic, self.check_button, self.action):
+                widget.hide()
 
     def _save_preference(self, checked):
         self.cfg.d["check_updates"] = checked
@@ -122,6 +130,16 @@ class UpdateCard(QWidget):
             return Path(root).resolve().is_relative_to(Path(paths.app_dir()).resolve())
         except OSError:
             return True
+
+    def windows_zip_copy(self):
+        """A Windows copy with its data in its own folder (the portable zip, unpacked by hand): Setup is not for
+        it, so its update is the new zip from Releases, unpacked over this folder (recompdata there stays)."""
+        return sys.platform == "win32" and self.data_in_launcher_folder()
+
+    def windows_zip_instructions(self):
+        return (f"Download the Windows zip of {self.release.tag} from Releases and unpack it so that the files of "
+                f"its ForzaHorizon1-ReImagined folder replace those in {paths.app_dir()}; the "
+                f"{paths.PORTABLE_DIR} folder there, with your data, stays.")
 
     def automatic_install_supported(self):
         return (sys.platform.startswith("linux") and paths.FROZEN and not paths.IN_FLATPAK
@@ -171,7 +189,7 @@ class UpdateCard(QWidget):
                 QTimer.singleShot(0, self.install)
 
     def check(self):
-        if self.busy():
+        if self.busy() or self.managed:
             return
         self.release = self.asset = self.downloaded = None
         self.available.emit("")
@@ -181,7 +199,8 @@ class UpdateCard(QWidget):
 
     def _checked(self, release):
         self.release = release
-        self.action.setText("Update and restart" if self.automatic_install_supported() else "Download update")
+        self.action.setText("Update and restart" if self.automatic_install_supported() else
+                            "Open Releases" if self.windows_zip_copy() else "Download update")
         if updater.version_key(__version__) is None:
             self.message.setText(f"Latest stable release: {release.tag}. This is a development build; "
                                  "its version cannot be compared automatically.")
@@ -194,6 +213,7 @@ class UpdateCard(QWidget):
         self.message.setText(f"{release.tag} is available. Installed launcher: {__version__}. " +
                              (("Update and restart to install it automatically. Your saves and game files are kept."
                                if self.automatic_install_supported() else
+                               self.windows_zip_instructions() if self.windows_zip_copy() else
                                "Download the packaged release. Your saves and game files are kept.")
                               if self.asset else "Open Releases for installation options; no verified download "
                               "is available for this platform."))
@@ -203,10 +223,13 @@ class UpdateCard(QWidget):
         browser.open_url(QUrl(self.release.url if self.release else GITHUB_URL + "/releases/latest"))
 
     def act(self):
-        if self.busy() or not self.asset:
+        if self.busy() or not self.asset or self.managed:
             return
         if self.downloaded:
             self.install()
+            return
+        if self.windows_zip_copy():         # never Setup over a folder that holds the data
+            self.open_release()
             return
         if self.automatic_install_supported():
             if self.window.setup.busy() or self.window.running():
@@ -259,7 +282,7 @@ class UpdateCard(QWidget):
                 + command + "\nOpen the launcher again after installation finishes.")
 
     def install(self):
-        if self.busy() or self.downloaded is None:
+        if self.busy() or self.downloaded is None or self.managed:
             return
         if paths.IN_FLATPAK:
             self.message.setText(self.flatpak_instructions())
@@ -270,6 +293,9 @@ class UpdateCard(QWidget):
             self.message.setText("Finish the current task and close the game before installing the update.")
             return
         if sys.platform == "win32":
+            if self.windows_zip_copy():
+                self.open_release()
+                return
             # Inno Setup handles replacing the app and prompting to close running copies.
             # Pin the existing install folder for packaged launches (including custom paths).
             argv = [str(self.downloaded)]

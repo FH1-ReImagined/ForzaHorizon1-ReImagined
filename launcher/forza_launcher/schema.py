@@ -205,10 +205,10 @@ if IS_WINDOWS:
                                 ("4k", "3840 x 2160 (4K)")], platform="windows", restart=True)
 
 add("forza_antialiasing", "Anti-aliasing", "Display", "choice", "game",
-    "Game default preserves guest MSAA. SMAA 1x is spatial and needs no NVIDIA runtime. "
+    "Game default uses the game's own anti-aliasing, as set in Scene anti-aliasing (MSAA). SMAA 1x is spatial and needs no NVIDIA runtime. "
     "DLAA and FSR Native AA are temporal at output resolution. A separate method is available "
     "only with upscaling off; filtering occurs before the native HUD.", "Picture",
-    choices=[("game", "Game default (MSAA)"), ("smaa", "SMAA 1x"),
+    choices=[("game", "Game default"), ("smaa", "SMAA 1x"),
              *([("dlaa", "NVIDIA DLAA")] if IS_WINDOWS else []),
              ("fsr3_native", "FSR Native AA (TAA)")], restart=True)
 add("swap_post_effect", "Anti-aliasing post effect", "Display", "choice", "none",
@@ -262,9 +262,24 @@ add("forza_pause_on_controller_disconnect", "Pause when the controller disconnec
 add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "How far away small objects (trees on a hillside, posts, rocks, bushes) still cast a shadow. "
     "Console is the game's own range; High casts them 3 times as far, Ultra 10 times. A few "
-    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost.",
+    "hundred more shadow draws a frame; see docs/graphics-detail.md for the measured cost. "
+    "Very low is below the console's picture, only for weak integrated graphics that cannot hold "
+    "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
+    "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD with one "
+    "memory module it made the built-in benchmark 72% faster on Vulkan (7.7 to 13.3 FPS) and 53% faster on "
+    "Direct3D 12 (6.2 to 9.4 FPS), with a 540p scene and anti-aliasing off. "
+    "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
-    choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")], restart=True)
+    choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
+             ("ultra", "Ultra")], restart=True)
+add("world_reflection_detail", "Reflection detail", "Display", "choice", "console",
+    "How often the reflections on the cars are redrawn. Console redraws all of them every frame. Very "
+    "low is below the console's picture, only for weak integrated graphics that cannot hold 30 FPS at "
+    "Console: it redraws a sixth of them a frame, so while driving they follow the world a few frames "
+    "late. It saves little: on a 10th-generation Intel UHD, on top of Shadow detail Very low, it was 5% "
+    "faster on Vulkan and 9% faster on Direct3D 12. Nothing sets it for you.",
+    "World detail", choices=[("very_low", "Very low (below console)"), ("console", "Console")],
+    restart=True)
 add("world_texture_detail", "Distant texture detail", "Display", "choice", "console",
     "Sharper terrain, road and scenery textures in the distance (the track's texture LOD bias: "
     "Console 0, High -0.5, Ultra -1). Best with 8x or 16x anisotropic filtering; Ultra can "
@@ -279,6 +294,14 @@ add("world_car_detail", "Car detail", "Display", "choice", "console",
     "in-game Graphics screen, where it applies without a restart.",
     "World detail",
     choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")])
+add("world_lighting", "Lighting", "Display", "choice", "console",
+    "Console is the game's own look: a warm, yellow tint on the sun, the ground bounce and the "
+    "haze. Realistic keeps each light's brightness but makes its colour closer to real daylight "
+    "(the sun stays warm at sunrise and sunset) and lightens the colour grading. Shadow depth "
+    "stays the game's; shadows follow the sky light's colour. It adds no GPU work. Also in the "
+    "in-game Graphics screen, where it applies without a restart. See docs/graphics-detail.md.",
+    "World detail",
+    choices=[("console", "Console"), ("realistic", "Realistic")])
 add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
     "Sharper vinyls and decals on cars in free roam and races. The Paint Shop shows your "
     "design at full detail, but for driving the game draws it into a 1024x1024 texture per car, "
@@ -589,9 +612,9 @@ add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
     "Offline only: go to Online > Servers, select Offline and click Use this server. "
     "Turning off Sign in to Xbox LIVE is not enough. "
-    "Supports named setups "
-    "and tune file export/import. Requires FH1 Title Update 4 resources prepared "
-    "by the launcher during a build. Applies on the next game launch.", "Car tuning", restart=True)
+    "The base-disc build offers tire pressure. A Title Update 4 build prepared by the launcher "
+    "offers the full form, named setups and tune file export/import. Applies on the next game launch.",
+    "Car tuning", restart=True)
 
 add("custom_race", "Custom Race", "Gameplay", "bool", False,
     "Replay a festival or street race you have already won with your own settings: press "
@@ -714,9 +737,9 @@ add("license_mask", "DLC license mask", "Profile", "int", 0,
 
 # --- Advanced --------------------------------------------------------------------------
 add("forza_native_pause", "Native pause menu (experimental)", "Advanced", "bool", False,
-    "Use Home, Cars, Social and Settings pages. Requires FH1 Title Update 4 and menu resources "
-    "prepared by the launcher during a build. The original pause menu remains available "
-    "if these resources are missing. Applies on the next game launch.", "Menu", restart=True)
+    "Adds Friends, Chat and Social to the pause menu. The base game reorders the original list. "
+    "Title Update 4 uses tabs with Festival Playlist and installed expansions. If menu resources "
+    "are unavailable, the original pause menu is used. Applies on the next game launch.", "Menu", restart=True)
 add("log_level", "Log level", "Advanced", "choice", "info",
     "Keep info unless a bug report asks for more: trace and debug write millions of lines and "
     "lower the frame rate a lot (#174).", "Log",
@@ -789,9 +812,10 @@ add("coop_results", "Co-op campaign results", "Online", "bool", True,
     "ones you earned to the save you played with. The request carries your player ID and a signature "
     "made with your signing key (not the key itself). "
     "Nothing is asked offline or of a server on this PC.", "Co-op campaign")
-# Launcher only: see challenges.py, forza-live #1.
+# The launcher passes this preference to the native Festival Playlist.
 add("challenges", "Daily and weekly challenges", "Online", "bool", True,
-    "Show the main server's daily and weekly challenges and your progress on the Play page. The "
+    "Show daily and weekly challenges in the in-game Festival Playlist on your connected server. "
+    "With This PC, a newly started local server also runs challenges. The Play page shows the main server. The "
     "launcher asks the main server for them when the Play page is open (at most every 5 minutes) "
     "and after a game session, only with Server set to Public server. The request carries your "
     "player ID and a signature made with your signing key (not the key itself).", "Challenges"),

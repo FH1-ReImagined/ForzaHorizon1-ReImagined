@@ -1,0 +1,69 @@
+# #1040: forza.exe's Windows part in data folders whose paths have letters outside ASCII. Builds a
+# program shaped like forza.exe (its resource script, icon and manifest, /MANIFEST:NO) with the
+# launcher's pinned clang-cl, lld-link, llvm-rc, CMake and ninja inside such folders, checks the
+# exe's manifest resource, and runs its path checks: with forza.manifest they pass, without the
+# manifest's UTF-8 code page (the control) they fail as #1040 did (tools/tests/utf8-paths).
+name: windows-utf8-paths
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'forza-recomp/resources/**'
+      - 'forza-recomp/CMakeLists.txt'
+      - 'forza-recomp/cmake/LlvmRc.cmake'
+      - 'tools/tests/utf8-paths/**'
+      - 'tools/pe_resources.py'
+      - 'tools/test_dpi_manifest.py'
+      - 'tools/cmake/windows-native-clang-cl.cmake'
+      - 'launcher/forza_launcher/pins.py'
+      - '.github/workflows/windows-utf8-paths.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  forza-shaped-build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The Microsoft CRT and Windows SDK headers and libraries (INCLUDE, LIB), as in sdk-windows.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: forza.manifest asks for DPI awareness and the UTF-8 code page
+        run: python tools/test_dpi_manifest.py -v
+      - name: forza.exe's paths in folders with non-ASCII letters, with the manifest and without
+        run: python tools/tests/utf8-paths/run_windows.py run "${{ runner.temp }}/utf8"
+      # The whole build inside such folders, and a control without forza-recomp/cmake/LlvmRc.cmake
+      # whose resource step must fail there (#1040).
+      - name: The launcher's toolchain building in folders with non-ASCII letters
+        run: python tools/tests/utf8-paths/run_windows.py build "${{ runner.temp }}/utf8"
+
+  # The resource step in a build folder with non-ASCII letters (#1040): the commands CMake and
+  # llvm-rc run, by hand, one change at a time (tools/tests/utf8-paths/rc_hang.py). A diagnosis
+  # that only reports, so it runs when the workflow is started by hand.
+  rc-diagnosis:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: The resource step, case by case
+        shell: bash
+        run: |
+          python launcher/packaging/ci_fetch.py llvm-windows "$RUNNER_TEMP/rc-tools/llvm" --strip 1
+          export FORZA_LLVM_BIN="$RUNNER_TEMP/rc-tools/llvm/bin"
+          "$FORZA_LLVM_BIN/clang.exe" --version
+          python tools/tests/utf8-paths/rc_hang.py "$RUNNER_TEMP/rc"
