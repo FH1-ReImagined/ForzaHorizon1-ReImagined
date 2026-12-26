@@ -220,6 +220,37 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("decoder sums to its clock: FAILED", text)
 
+    def test_inclusive_clock_limits_across_sessions(self):
+        # CsvLines writes four decimal places. Check the boundary and one unit beyond it.
+        for dec, rec, expected in [(0.9500, 0.5985, 0), (1.0500, 0.5985, 0),
+                                   (0.9499, 0.5700, 1), (1.0501, 0.5700, 1),
+                                   (1.0000, 0.5986, 1), (1.0000, 0.1000, 0)]:
+            with self.subTest(dec=dec, rec=rec):
+                session = "\n".join([
+                    ",".join(HEADER),
+                    row(0, 1, "02040000", "p4 #0", "track", dec_ms=dec, rec_ms=rec, rec_draws=1),
+                    row(0, 1, "00000000", "frame", "frame", frame_draws=1, dec_thread_ms=1,
+                        rec_thread_ms=0.5700),
+                ]) + "\n"
+                path = self.write("clock.csv", session + session)
+                code, text = run([path, "--check"])
+                self.assertEqual(code, expected, text)
+
+    def test_proc_clock_limit_with_different_frame_counts(self):
+        # Two ledger frames, three /proc frames. One more ns puts the decoder outside 5%.
+        session = "\n".join([
+            ",".join(HEADER),
+            row(0, 1, "02040000", "p4 #0", "segment", split=0, segments=1, rdr_cpu_ms=1),
+            row(0, 1, "02040000", "p4 #0", "track", split=0, dec_ms=0.95, rec_draws=1),
+            row(0, 1, "00000000", "frame", "frame", split=0, frame_draws=1, dec_thread_ms=0.95),
+        ]) + "\n"
+        path = self.write("clock.csv", session + session)
+        labels, frame, windows, split = pass_cost_report.read_ledger(path)
+        for ns, expected in [(3000000, True), (3000001, False)]:
+            proc = ({"GPU Commands": ns / 1e6, "g11": 3}, 3, None)
+            results = pass_cost_report.checks(labels, frame, windows, proc, split=split)
+            self.assertEqual(all(ok for _, ok, _ in results), expected, results)
+
     def test_proc(self):
         path = self.write("pass.csv", ledger())
         run_dir = os.path.join(self.dir.name, "run")

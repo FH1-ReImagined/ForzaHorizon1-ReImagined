@@ -52,7 +52,7 @@ SUMS = ["segments", "rdr_cpu_ms", "other_device", "rdr_flush_ms", "rdr_flush_cal
        ["rec_skipped", "rec_skipped_copies", "rec_skip_ms"]
 FRAME = ["frames", "frame_draws", "dec_thread_ms", "rec_thread_ms", "rec_idle_ms", "dec_idle_ms",
          "marks", "stale_marks", "skip_wrong_skipped", "skip_wrong_kept"]
-TOLERANCE = 0.05
+CLOCK_TOLERANCE_PERCENT = 5
 SKIP_TOLERANCE = 0.01
 
 
@@ -193,6 +193,20 @@ def read_proc(run):
     return threads, frames, (a["t"], b["t"])
 
 
+def within_clock(ms, clock_ms, frames=1, clock_frames=1, *, upper_only=False):
+    # The ledger writes 0.0001 ms units and /proc supplies ns. Compare totals in ns before
+    # dividing by frame counts, so e.g. 1.0500 against 1.0000 stays on the inclusive 5% limit.
+    try:
+        measured = round(ms * 1_000_000) * int(clock_frames)
+        reference = round(clock_ms * 1_000_000) * int(frames)
+    except (ValueError, OverflowError):  # non-finite input
+        return False
+    difference = measured - reference
+    if not upper_only:
+        difference = abs(difference)
+    return reference > 0 and 100 * difference <= CLOCK_TOLERANCE_PERCENT * reference
+
+
 def checks(labels, frame, per_window, proc=None, render="g11", split=True):
     """[(name, ok, text)]."""
     out = []
@@ -208,7 +222,7 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
     # The decoder's labels and its time outside the ring (waiting for the game) against its clock.
     dec = sum(e["sums"]["dec_ms"] for e in labels.values()) + frame["dec_idle_ms"]
     clock = frame["dec_thread_ms"]
-    ok = clock > 0 and abs(dec - clock) <= TOLERANCE * clock
+    ok = within_clock(dec, clock)
     out.append(("decoder sums to its clock", ok,
                 "decoder ms over the labels and outside the ring %.1f, its thread clock %.1f" % (
                     dec, clock)))
@@ -224,8 +238,9 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
             pairs.append((render, sum(e["sums"]["rdr_cpu_ms"] for e in labels.values())))
             for name, ledger in pairs:
                 mine = ledger / fr
-                theirs = threads.get(name, 0.0) / frames
-                ok = theirs > 0 and abs(mine - theirs) <= TOLERANCE * theirs
+                thread_ms = threads.get(name, 0.0)
+                theirs = thread_ms / frames
+                ok = within_clock(ledger, thread_ms, fr, frames)
                 out.append(("%s against /proc" % name, ok,
                             "ledger %.3f ms a frame, /proc %.3f" % (mine, theirs)))
     deleted = sum(e["sums"]["rec_skipped"] + e["sums"]["rec_skipped_copies"]
@@ -252,7 +267,8 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
                         100 * wrong / max(deleted, 1), 100 * SKIP_TOLERANCE)))
     if split and frame["rec_thread_ms"]:
         busy = sum(e["sums"]["rec_ms"] for e in labels.values())
-        out.append(("recorder busy within its clock", busy <= frame["rec_thread_ms"] * (1 + TOLERANCE),
+        ok = within_clock(busy, frame["rec_thread_ms"], upper_only=True)
+        out.append(("recorder busy within its clock", ok,
                     "busy inside batches %.1f ms, its thread clock %.1f ms (%.0f%%)" % (
                         busy, frame["rec_thread_ms"], 100 * busy / frame["rec_thread_ms"])))
     return out
