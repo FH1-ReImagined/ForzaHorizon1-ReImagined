@@ -14,7 +14,7 @@ target_include_directories(thumbnail_sync_test PRIVATE "${CMAKE_CURRENT_BINARY_D
 target_compile_features(thumbnail_sync_test PRIVATE cxx_std_20)
 target_link_libraries(thumbnail_sync_test PRIVATE Threads::Threads)
 enable_testing()
-foreach(mode race expiry photo disabled native preference override absent)
+foreach(mode race expiry photo disabled native preference override absent startup shutdown)
   add_test(NAME thumbnail_sync_${mode} COMMAND thumbnail_sync_test "${mode}")
   set_tests_properties(thumbnail_sync_${mode} PROPERTIES TIMEOUT 5)
 endforeach()

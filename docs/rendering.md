@@ -571,9 +571,11 @@ the render (270 ms later in the cold run, behind about 1,400 draws of the new sc
 setting cleared at the return was off again when the draws came. Draws in those 8 s wait for
 their pipeline as with `async_shader_compilation=false` (a stutter only while pipelines are
 new); a warm cache waits for nothing. Overlapping requests extend the window to 8 s after
-the last request. The hook only clears sync if it turned it on. An existing
+the last request. The hooks share one timer, including during the burst of livery calls at
+festival load. If its thread cannot start, the original guest call still runs and the next
+request can retry. The hook only clears sync if it turned it on. An existing
 `--sync_pipeline_creation=true` stays on. Turning sync off during a hold takes effect
-even if that hold is renewed. The hook serializes its own timers. It cannot distinguish
+even if that hold is renewed. The hook serializes renewals and expiry. It cannot distinguish
 another writer setting sync to true during a hold from its own temporary setting.
 `FORZA_THUMB_SYNC=0` switches the hook off. Direct3D 12 (`--gpu_backend=d3d12`) is not covered.
 

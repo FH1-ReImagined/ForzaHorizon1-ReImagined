@@ -7,6 +7,7 @@
 #include "debug/frame_stats.h"
 #include "debug/stall_watch.h"
 #include "hooks/fm4_track_mount.h"
+#include "hooks/thumbnail_sync.h"
 #include "hooks/wide_world.h"
 #include "kernel/live.h"
 #include "platform/achievement_toast.h"
@@ -148,6 +149,7 @@ class ForzaApp : public rex::ReXApp {
       override { return {}; }
 
   void OnShutdown() override {
+    forza::thumbnail_sync::Shutdown();
     auto_pause_.reset();
     forza::xr::Shutdown();
     if(quit_lifetime_)quit_lifetime_->store(false);
@@ -175,6 +177,7 @@ class ForzaApp : public rex::ReXApp {
     forza::native_quit::Cancel();
     // The SDK terminates guest threads immediately after accepting this request.
     // A retained XThread handle does not keep its guest stack alive.
+    forza::thumbnail_sync::Shutdown();
     stall_watchdog_.Stop();
     resume_watcher_.Stop();
     forza::xr::Shutdown();  // ends the headset session before the SDK exits
