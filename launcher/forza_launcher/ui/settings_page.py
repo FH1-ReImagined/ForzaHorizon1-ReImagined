@@ -889,7 +889,7 @@ class SettingsPage(QWidget):
         if g == "Gameplay":
             from .drivatar_status import DrivatarStatus
             content = self.section_contents["Drivatar"]
-            self.drivatar = DrivatarStatus(self.cfg, self.window, self.rows["drivatar_mode"],
+            self.drivatar = DrivatarStatus(self.cfg, self.window, self.rows["drivatar_enabled"],
                                            content.parentWidget(), scroll)
             content.addWidget(self.drivatar)
         if g == "VR":

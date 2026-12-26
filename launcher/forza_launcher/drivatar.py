@@ -37,21 +37,18 @@ def manual(cfg):
 
 
 def launch_args(cfg, install, root, notes):
-    # Keep the real CVar free for existing Advanced users. These are two
-    # exclusive launch modes, with no combined learn-and-play mode in TU4.
-    mode = cfg.settings.get("drivatar_mode")
-    if mode not in ("learn", "drive") or not supported(cfg, install) or manual(cfg):
+    # Explicit Advanced modes, including learn-only and drive-only, still win.
+    if cfg.settings.get("drivatar_enabled") is not True or not supported(cfg, install) or manual(cfg):
         return []
-    # Learn can replace a file the game failed to parse. Check the actual
-    # launch root after any Windows carry-over or Xenia copy.
+    # Inspect the launch root after any Windows carry-over or Xenia copy.
     try:
         summary = read(cfg, root)
-        if summary and mode == "learn" and not summary.writable:
+        if summary and not summary.writable:
             raise PermissionError
     except (ValueError, OSError, OverflowError, saves.SaveError):
         notes.append("Drivatar is off for this launch. Check the profile file and folder permissions.")
         return []
-    return [f"--drivatar_profile={mode}"]
+    return ["--drivatar_profile=on"]
 
 
 def _profile(cfg, root):

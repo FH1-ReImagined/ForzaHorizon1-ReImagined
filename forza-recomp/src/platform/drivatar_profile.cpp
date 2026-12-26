@@ -20,19 +20,22 @@
 
 #if FORZA_TITLE_UPDATE == 4
 REXCVAR_DEFINE_STRING(drivatar_profile, "off", "Gameplay",
-                      "TU4 single-player Drivatar profile: off, learn, or drive");
+                      "TU4 single-player Drivatar profile: off, on, learn, or drive");
 #endif
 
 namespace forza::drivatar {
 namespace {
 
-enum class Mode { kOff, kLearn, kDrive };
+enum class Mode { kOff, kLearn, kDrive, kCombined };
 Mode mode = Mode::kOff;  // Set before the guest is started.
 std::filesystem::path path;
 // Index by the game's class ID (E through R1). Never fold an unknown
 // class into a known one or infer tire grip from the car's PI.
 using Profiles = std::array<Profile, custom_race::kClasses.back().id + 1>;
 Profiles profiles{};
+// Published before the guest starts. Only the separate training copy above
+// changes during play, even when a pause commits new samples to disk.
+Profiles launch_profiles{};
 std::mutex training_mutex;
 std::optional<DrivingSample> previous;
 uint32_t previous_class = 0;
@@ -89,31 +92,49 @@ void Initialize([[maybe_unused]] const std::filesystem::path& root) {
   mode = Mode::kOff;
   path.clear();
   profiles = {};
+  launch_profiles = {};
   previous.reset();
   previous_class = 0;
   last_sample = 0;
   dirty = false;
   const auto setting = REXCVAR_GET(drivatar_profile);
+  if (setting == "on") mode = Mode::kCombined;
   if (setting == "learn") mode = Mode::kLearn;
   if (setting == "drive") mode = Mode::kDrive;
   if (mode == Mode::kOff) return;
   // The old summary pooled every class and cannot be assigned to one.
   path = root / "drivatar-profile-v2.txt";
-  if (auto saved = ReadProfiles(path)) profiles = *saved;
-  if (Playing() && std::ranges::none_of(profiles, &Profile::Ready)) {
-    mode = Mode::kOff;
-    REXLOG_INFO("Drivatar profile: no usable profile. Use learn mode first.");
+  if (auto saved = ReadProfiles(path)) {
+    profiles = *saved;
+  } else if (mode == Mode::kCombined) {
+    // A first launch may create a new summary. An unreadable existing
+    // summary is not an invitation to start over.
+    std::error_code ec;
+    if (std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found) {
+      mode = Mode::kOff;
+      return;
+    }
+  }
+  if (Playing()) {
+    if (std::ranges::any_of(profiles, &Profile::Ready)) {
+      launch_profiles = profiles;
+    } else if (Training()) {
+      mode = Mode::kLearn;
+    } else {
+      mode = Mode::kOff;
+      REXLOG_INFO("Drivatar profile: no usable profile. Use learn mode first.");
+    }
   }
 #endif
 }
 
-bool Training() { return mode == Mode::kLearn; }
+bool Training() { return mode == Mode::kLearn || mode == Mode::kCombined; }
 
-bool Playing() { return mode == Mode::kDrive; }
+bool Playing() { return mode == Mode::kDrive || mode == Mode::kCombined; }
 
 const Profile* Playback(uint32_t car_class) {
   if (!Playing() || !KnownClass(car_class)) return nullptr;
-  const auto& profile = profiles[car_class];
+  const auto& profile = launch_profiles[car_class];
   return profile.Ready() ? &profile : nullptr;
 }
 

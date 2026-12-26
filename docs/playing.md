@@ -79,18 +79,28 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   In shared Horizon World free roam, a Forza Live server can add up to two rivals with
   `--world-free-roam-rivals 2`. TU4 clients apply the same native-slot styles to those
   shared rivals automatically.
-- **Learned TU4 Drivatar prototype** defaults to `off`. Set `drivatar_profile = "learn"`
-  to sample your braking and cornering in single-player free roam or career.
-  The game keeps separate counts and averages for each car class (E through R1)
-  in `drivatar-profile-v2.txt` in your game user-data folder. It saves on pause
-  or exit. The old `drivatar-profile.txt` has no class information, so it stays
-  untouched and you need to train again. No raw controls or routes are saved
-  and nothing is uploaded.
-  Set `drivatar_profile = "drive"` on the next launch. When one local rival
-  spawns, your current car's class selects its profile. An unknown class or
-  fewer than 12 samples of either kind leaves the rival's settings unchanged.
-  Only braking and cornering change, within the game's existing ranges.
-  To reset all classes, close the game and delete `drivatar-profile-v2.txt`.
+- **Local rival (TU4 Drivatar prototype)** is off by default. With a launcher-built
+  Title Update 4 game, open Settings > Gameplay > Drivatar and turn on Local rival.
+  Your first drive in single-player career or free roam teaches the game how you
+  brake and corner. Each class from E through R1 needs 12 samples of each kind.
+  The launcher shows the counts after you close the game.
+
+  At launch the game reads your saved style. When one local rival spawns, your
+  current car’s class selects its braking and cornering within the game’s usual
+  ranges. Unknown or unfinished classes use the game’s settings. New samples
+  keep accumulating, but even after a pause save they only affect the next
+  launch. Online rivals and the base-disc game are unchanged.
+
+  Only class numbers, counts and averages go into `drivatar-profile-v2.txt` in
+  the game’s user-data folder. The game saves on local pause or exit. Raw
+  controls and routes are never stored or uploaded. Turning the switch off
+  keeps your progress. Close the game and confirm **Reset profile** to clear
+  all classes. The older `drivatar-profile.txt` stays untouched because it has
+  no class information.
+
+  The switch passes `--drivatar_profile=on`. An explicit `drivatar_profile`
+  in Advanced takes precedence. Use `"learn"` to record without changing a
+  rival, `"drive"` to use a saved style without learning, or `"off"` to disable both.
 - **Fast Travel Anywhere (#424, Title Update 4):** the map's Y offered it for Tokens, which were
   bought on Xbox LIVE and can no longer be bought (offline the offer ends at "You must have an
   Xbox LIVE enabled profile"). `fast_travel_anywhere = true` (the default; launcher: Gameplay,

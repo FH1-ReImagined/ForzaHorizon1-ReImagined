@@ -209,6 +209,48 @@ int main() {
         std::abs(e->braking.mean - 5) < .001f && std::abs(s->braking.mean - 10) < .001f &&
         std::abs(s->cornering.mean - 2 * e->cornering.mean) < .001f,
         "E and S demands remain independent");
+
+  // With the Gameplay switch on, a rival only gets a previous launch's
+  // results. Even a pause/save must leave that snapshot untouched.
+  fs::remove(b);
+  drivatar_profile = "on";
+  d::Initialize(second);
+  Check(d::Training() && !d::Playing() && !fs::exists(b), "first launch only trains");
+  for (uint32_t i = 0; i < d::kMinSamples; ++i) Pair(1000 + i * 400, slow, 10);
+  for (uint32_t i = 1; i < d::kMinSamples; ++i) Pair(6000 + i * 400, supercar, 20);
+  d::Save();
+  Check(!d::Playing() && !d::Playback(1) && fs::exists(b), "newly ready class waits for relaunch");
+  d::Initialize(second);
+  const auto* prior = d::Playback(1);
+  Check(d::Training() && prior && !d::Playback(6), "second launch trains alongside one ready class");
+  Pair(1000, slow, 20);
+  Pair(1500, supercar, 20);
+  d::Save();
+  Check(prior && prior == d::Playback(1) && prior->braking.samples == 12 &&
+        std::abs(prior->braking.mean - 5) < .001f && prior->cornering.samples == 12 &&
+        !d::Playback(6), "training and saving never mutate the playback snapshot");
+  d::Initialize(second);
+  const auto* updated = d::Playback(1);
+  Check(updated && updated->braking.samples == 13 && updated->braking.mean > 5 &&
+        d::Playback(6) && !d::Playback(0), "both classes advance at the next launch");
+  Pair(2000, supercar, 20);
+  d::Initialize(first);
+  d::Save();
+  Check(d::Training() && d::Playback(1) && d::Playback(1)->braking.mean == 9 &&
+        !d::Playback(6) && Contents(legacy) == pooled, "switching roots clears learned and pending state");
+  fs::remove(b);
+  d::Initialize(second);
+  d::Save();
+  Check(d::Training() && !d::Playing() && !fs::exists(b), "reset forgets both snapshots");
+  const std::string unknown = "FH1Drivatar3 1 12 9 12 4\n";
+  std::ofstream(b) << unknown;
+  d::Initialize(second);
+  Pair(2500);
+  d::Save();
+  Check(!d::Training() && !d::Playing() && Contents(b) == unknown, "unknown data stays untouched");
+  drivatar_profile = "off";
+  d::Initialize(first);
+  Check(!d::Training() && !d::Playing() && !d::Playback(1), "off clears combined mode");
 #else
   std::ofstream(b) << "FH1Drivatar2 1 12 9 12 4\n";
   d::Initialize(second);

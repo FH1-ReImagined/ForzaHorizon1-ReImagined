@@ -46,16 +46,16 @@ class TemporaryGame(unittest.TestCase):
 
 
 class DrivatarTests(TemporaryGame):
-    def test_launch_modes_and_title_gate(self):
-        self.assertEqual(self.cfg.settings["drivatar_mode"], "off")
-        self.assertEqual(self.flags(), [])
-        for mode in ("learn", "drive"):
-            self.cfg.settings["drivatar_mode"] = mode
-            self.assertEqual(self.flags(), [f"--drivatar_profile={mode}"])
-            self.assertNotIn("drivatar", config.render_toml(self.cfg))
-            self.cfg.save()
-            again = config.Config(self.cfg.path, root=self.home)
-            self.assertEqual(again.settings["drivatar_mode"], mode)
+    def test_opt_in_and_title_gate(self):
+        self.assertIs(self.cfg.settings["drivatar_enabled"], False)
+        with patch.object(drivatar, "read", side_effect=AssertionError("read while off")):
+            self.assertEqual(self.flags(), [])
+        self.cfg.settings["drivatar_enabled"] = True
+        self.assertEqual(self.flags(), ["--drivatar_profile=on"])
+        self.assertNotIn("drivatar", config.render_toml(self.cfg))
+        self.cfg.save()
+        again = config.Config(self.cfg.path, root=self.home)
+        self.assertIs(again.settings["drivatar_enabled"], True)
         self.cfg.d["tu_package"] = "selected-but-not-built"
         for state in ({"tu4": False, "complete": True}, {"tu4": True, "complete": False}, {}):
             builder.write_state(self.home, state)
@@ -63,14 +63,24 @@ class DrivatarTests(TemporaryGame):
         builder.write_state(self.home, {"complete": True, "tu4": True})
         self.assertFalse(drivatar.supported(self.cfg, game.GameInstall(self.home, self.home / "other")))
 
+    def test_only_an_explicit_boolean_enables_learning(self):
+        for raw in ('"off"', '"learn"', '1', 'null'):
+            self.cfg.path.write_text('{"settings":{"drivatar_enabled":' + raw + '}}')
+            self.cfg.load()
+            self.assertIs(self.cfg.settings["drivatar_enabled"], False)
+
     def test_advanced_toml_environment_and_arguments_still_win(self):
-        self.cfg.settings["drivatar_mode"] = "learn"
+        self.cfg.settings["drivatar_enabled"] = True
         for field, text in (("extras_toml", '[drivatar]\nprofile = "drive"'),
-                            ("extra_env", "REX_DRIVATAR_PROFILE=drive"),
+                            ("extra_env", "REX_DRIVATAR_PROFILE=learn"),
                             ("extra_args", "--drivatar_profile drive")):
             with patch.dict(self.cfg.advanced, {field: text}):
                 self.assertEqual(drivatar.launch_args(self.cfg, self.install, self.home, []), [])
                 self.assertEqual(self.cfg.advanced[field], text)
+        for mode in ("learn", "drive", "off"):
+            flag = f"--drivatar_profile={mode}"
+            with patch.dict(self.cfg.advanced, extra_args=flag):
+                self.assertEqual(self.flags(), [flag])
         with patch.dict(os.environ, REX_DRIVATAR_PROFILE="off"):
             self.assertEqual(self.flags(), [])
         config.import_toml(self.cfg, 'drivatar_profile = "drive"')
@@ -101,7 +111,7 @@ class DrivatarTests(TemporaryGame):
                 self.assertEqual(drivatar.read(self.cfg).profile.root, other)
 
     def test_learn_does_not_replace_unknown_or_unwritable_data(self):
-        self.cfg.settings["drivatar_mode"] = "learn"
+        self.cfg.settings["drivatar_enabled"] = True
         unknown = b"FH1Drivatar3 1 12 9 12 4\n"
         self.path.write_bytes(unknown)
         self.assertEqual(self.flags(), [])
@@ -113,7 +123,7 @@ class DrivatarTests(TemporaryGame):
         finally:
             self.path.chmod(0o644)
         self.assertEqual(self.path.read_bytes(), E)
-        self.assertEqual(self.flags(), ["--drivatar_profile=learn"])
+        self.assertEqual(self.flags(), ["--drivatar_profile=on"])
         fallback = self.home / "legacy"
         fallback.mkdir()
         (fallback / drivatar.FILENAME).write_bytes(unknown)
@@ -171,10 +181,12 @@ class GameplayTests(TemporaryGame):
         self.page.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
-    def test_gameplay_modes_progress_and_disc_visibility(self):
+    def test_gameplay_switch_progress_and_disc_visibility(self):
+        from forza_launcher.ui.widgets import Switch
         panel = self.panel
         self.assertTrue(panel.isVisible())
-        self.assertEqual(panel.row.control.currentData(), "off")
+        self.assertIsInstance(panel.row.control, Switch)
+        self.assertFalse(panel.row.control.isChecked())
         self.assertFalse(panel.reset.isEnabled())
         self.path.write_bytes(E + S)
         panel.refresh()
@@ -184,10 +196,11 @@ class GameplayTests(TemporaryGame):
         panel.reset.setFocus()
         panel.refresh()
         self.assertIs(self.page.focusWidget(), panel.reset)
-        for mode in ("learn", "drive", "off"):
-            panel.row.control.setCurrentIndex(panel.row.control.findData(mode))
+        for enabled in (True, False):
+            panel.row.control.click()
             self.page._save_timer.stop()
-            self.assertEqual(self.flags(), [] if mode == "off" else [f"--drivatar_profile={mode}"])
+            self.assertIs(self.cfg.settings["drivatar_enabled"], enabled)
+            self.assertEqual(self.flags(), ["--drivatar_profile=on"] if enabled else [])
         with patch.dict(self.cfg.advanced, extras_toml='drivatar_profile = "drive"'):
             panel.refresh()
             self.assertFalse(panel.row.control.isEnabled())

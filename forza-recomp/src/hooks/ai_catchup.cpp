@@ -279,10 +279,11 @@ void forza::drivatar::WorldFrame(const PPCContext& ctx, uint8_t* base, uint64_t 
   const uint32_t race_type = active ? RaceType(base) : 0;
   const bool local = race_type == ac::kCareerRace || race_type == ac::kFreeRoam;
   if (!local || stepped) Observe(ctx, base, now, local);
-  // One small summary on entering pause, outside the active driving frame.
-  static bool was_paused = false;
-  if (paused && !was_paused) Save();
-  was_paused = paused;
+  // Save on the transition from local driving to pause. A later online
+  // pause must not flush pending local samples.
+  static bool was_local = false;
+  if (paused && was_local) Save();
+  was_local = local;
 }
 
 extern "C" REX_FUNC(FillAiConfig) {
