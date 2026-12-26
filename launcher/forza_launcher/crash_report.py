@@ -239,7 +239,11 @@ def collect(plan, code, context):
     settings = "\n".join(f"{k} = {v}" for k, v in context["settings"].items()) or "Not available"
     # A log the launcher could not move aside (#1191) also holds the session before, first: say where this one
     # starts, so whoever opens the attached file does not read the old session's end as this crash.
-    kept_note = "".join(KEPT_LOG_NOTE.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
+    kept_format = KEPT_LOG_NOTE
+    if getattr(plan, "log_kept_end", None) == b"":
+        kept_format = ("`{name}` was unreadable at launch. This report starts at byte {start} "
+                       "to avoid including the previous session.")
+    kept_note = "".join(kept_format.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
     # A new forza.log can still be empty after a roll. The startup read starts at this session's offset.
     files_note = ROLLED_LOG_NOTE if roll is not None and startup else LOG_FILES_NOTE
     if not kept_note:

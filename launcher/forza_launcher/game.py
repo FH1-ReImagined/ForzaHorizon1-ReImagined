@@ -968,14 +968,15 @@ def session_start(plan, path) -> int:
     When the last log could not be moved aside, the session is added to its end: it begins at the file's size
     before the start (log_before_start), and prepare_log keeps the bytes just before that (log_kept_end). The
     offset counts only for that same file (device and inode as before), at least that large, and with those
-    bytes still in place. In every other case this is 0, the whole file, as before #1191: the log was moved
+    bytes still in place if readable at startup. When a lock denied that read (b""), skip the old size
+    to exclude any previous clean close or fault. In other cases this is 0: the log was moved
     (log_before_start None, the file is new), no plan or a plan that never ran prepare_log, `path` missing,
     another file (a roll replaced it), a file that became smaller (truncated) or that was written again.
     The game renames forza.log to forza.1.log when it reaches the size limit, so a kept file that rolled is
     the roll now, with the same identity; its offset then counts there."""
     before = getattr(plan, "log_before_start", None)
     end = getattr(plan, "log_kept_end", None)
-    if not isinstance(end, bytes) or not end or path is None:
+    if not isinstance(end, bytes) or path is None:
         return 0
     now = _file_signature(Path(path))
     try:
@@ -986,7 +987,7 @@ def session_start(plan, path) -> int:
         return 0
     if not len(end) <= size <= now[2]:
         return 0
-    return size if _end_bytes(path, size, len(end)) == end else 0
+    return size if not end or _end_bytes(path, size, len(end)) == end else 0
 
 
 def prepare_log(plan, note=print):
@@ -997,7 +998,8 @@ def prepare_log(plan, note=print):
     plan.roll_before_start = _roll_signature(plan)
     # A log that is still there was kept (#1191): its end tells it apart from a file written again.
     before = plan.log_before_start
-    plan.log_kept_end = _end_bytes(log_path_of(plan), before[2]) if before is not None and before[2] else None
+    # A nonempty file that refused the read (b"") is distinct from no recorded boundary (None).
+    plan.log_kept_end = (_end_bytes(log_path_of(plan), before[2]) or b"") if before and before[2] else None
 
 
 # Log lines at error level that the game writes in normal play (missing sound banks, audio frames the

@@ -239,6 +239,31 @@ class KeptLogReaderTests(Fixture):
         self.assertFalse(game.closed_cleanly(self.plan))
         self.assertTrue(game.exit_is_crash(self.plan, 1))
 
+    def test_a_lock_that_also_refused_reads_cannot_hide_a_fatal_restart(self):
+        # Windows allowed stat but denied both the move and the read until the game started.
+        with mock.patch.object(game, "_end_bytes", return_value=None):
+            self.kept([OLD_ERROR, *CLOSE], ["[info] [core] [t2] started"])
+        self.assertTrue(game.exit_is_crash(self.plan, 77))
+        self.assertNotIn("0x0BADBAD0", game.crash_reason(self.plan, 77))
+        report = crash_report.collect(self.plan, 77, crash_report.launch_context(self.cfg, self.plan))
+        self.assertIn("Internal fatal error", report.title)
+        self.assertNotIn("GTX 1650 Ti", report.body)
+        self.assertNotIn("0x0BADBAD0", report.body)
+        self.assertIn("[info] [core] [t2] started", report.body)
+
+    def test_an_initially_unreadable_log_keeps_its_boundary_after_a_roll(self):
+        with mock.patch.object(game, "_end_bytes", return_value=None):
+            self.kept([OLD_ERROR], NEW_START + [NEW_FAULT])
+        self.log.replace(self.roll)
+        self.log.write_text("[info] after the roll\n")
+        report = self.report()
+        self.assertIn("0x0AF048B8", report.title)
+        self.assertIn("- GPU (in use): AMD Radeon RX 6600", report.body)
+        self.assertIn("after the roll", report.body)
+        self.assertNotIn("0x0BADBAD0", report.body)
+        self.assertNotIn("GTX 1650 Ti", report.body)
+        self.assertIn(f"`forza.1.log` was unreadable at launch. This report starts at byte {self.offset}", report.body)
+
     def test_the_reports_startup_part_and_gpu_line_come_from_this_session(self):
         self.cfg.gpu.update(name="AMD Radeon RX 6600")
         self.kept([OLD_ERROR], NEW_START + [NEW_FAULT])

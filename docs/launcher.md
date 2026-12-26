@@ -700,7 +700,9 @@ file to `forza.1.log`; once nothing else has it open that works, and the point c
 `forza.1.log`. While the older game still holds it the rename fails and the game empties
 `forza.log` in place instead; the session's earlier lines are then lost, and the file is read
 from its start. A file that became smaller, another file, or one whose bytes before that point
-changed is read from its start. When a kept part is skipped, the report's "Full log" part also
+changed is read from its start. If the lock also blocked reading those bytes before launch, the
+launcher skips the old size in that same file while it remains at least that large. A rewrite in
+place could then hide some new lines. When a kept part is skipped, the report's "Full log" part also
 says which file still holds the session before and at which byte this one starts. Share only this
 session's part of that file. If the report found this session's output in `forza.1.log`, attach that
 file and include `forza.log` if it has later output. If startup fails before writing a
