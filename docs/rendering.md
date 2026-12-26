@@ -1647,6 +1647,9 @@ an upper bound, since that time is spinning or asleep). `tools/test_pass_cost_re
 fixtures that must fail each check.
 
 What to keep in mind:
+- In a concatenated CPU ledger, select either split or single-thread command processor windows.
+  Only split mode has a separate recorder clock. Use `--windows` or `--run` to select one mode,
+  or report the captures separately if their window numbers and times overlap.
 - The marks cost the render thread and both GPU threads some time (about 575 marks a frame in the
   benchmark, three times that read by the decoder in the scene's tiles): compare passes with each
   other in one run, and per-draw frame times only between runs with the ledger off.

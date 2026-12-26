@@ -26,6 +26,7 @@ chosen:
                             [--delta] [--check] [--json OUT]
 
 Each CSV header starts a session. Window ranges select the recorded numbers in every session.
+Selected ledger rows must use the same command processor mode (split or single-thread).
 The ledger and GPU profile have independent windows and no shared session identifier. Use
 matching captures for comparisons. --run filters only the ledger by snapshot time.
 
@@ -81,6 +82,10 @@ def profile_rows(f, windows):
             yield (session, w), row
 
 
+class MixedLedgerModes(ValueError):
+    """The selected windows measure different command processor threads."""
+
+
 def read_ledger(path, windows=None, epochs=None):
     """Rows of the windows chosen: {label: {"name", "rt", "sums", "classes": {(cls, layer): sums}}},
     the frame totals, the windows' own checks and the order of the labels."""
@@ -92,7 +97,13 @@ def read_ledger(path, windows=None, epochs=None):
         for w, r in profile_rows(f, windows):
             if epochs and not (epochs[0] <= num(r["epoch"]) <= epochs[1]):
                 continue
-            split = r.get("split") == "1"
+            row_split = r.get("split") == "1"
+            if split is not None and split != row_split:
+                raise MixedLedgerModes(
+                    "selected ledger rows mix split and single-thread command processors "
+                    "(session %d, window %d). Use --windows or --run to select one mode "
+                    "or report the captures separately." % w)
+            split = row_split
             cls = r["class"]
             if cls == "frame":
                 for k in FRAME:
@@ -390,7 +401,10 @@ def main(argv=None):
             p.error("--windows A-B")
         windows = (int(m.group(1)), int(m.group(2)))
     proc = read_proc(a.run) if a.run else None
-    labels, frame, per_window, split = read_ledger(a.csv, windows, proc[2] if proc else None)
+    try:
+        labels, frame, per_window, split = read_ledger(a.csv, windows, proc[2] if proc else None)
+    except MixedLedgerModes as e:
+        p.error(str(e))
     gpu_windows = None
     if a.gpu_windows:
         m = re.match(r"^(\d+)-(\d+)$", a.gpu_windows)

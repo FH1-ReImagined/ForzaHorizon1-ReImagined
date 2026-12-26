@@ -9,7 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pass_cost_report  # noqa: E402
@@ -69,6 +69,17 @@ def run(args):
     with redirect_stdout(out):
         code = pass_cost_report.main(args)
     return code, out.getvalue()
+
+
+def single_thread_ledger(header=SKIP_HEADER):
+    return "\n".join([
+        ",".join(header),
+        row(0, 1, "02040000", "p4 #0", "segment", header, epoch=2000, split=0, segments=1),
+        row(0, 1, "02040000", "p4 #0", "track", header, epoch=2000, split=0, dec_ms=2,
+            dec_draws=1, rec_draws=1),
+        row(0, 1, "00000000", "frame", "frame", header, epoch=2000, split=0, frame_draws=1,
+            dec_thread_ms=2),
+    ]) + "\n"
 
 
 class ReportTest(unittest.TestCase):
@@ -162,6 +173,40 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(windows), 1)
         self.assertEqual(frame["frames"], 7)
         self.assertEqual(frame["skip_switch"], 2)
+
+    def test_mixed_command_processor_modes_rejected_before_output(self):
+        split, single = ledger(), single_thread_ledger()
+        for first, second in ((split, single), (single, split)):
+            for flags in ([], ["--check"]):
+                with self.subTest(split_first=first == split, flags=flags):
+                    path = self.write("pass.csv", first + second)
+                    js = os.path.join(self.dir.name, "mixed.json")
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as ex:
+                            pass_cost_report.main([path, "--json", js] + flags)
+                    self.assertEqual(ex.exception.code, 2)
+                    self.assertIn("split and single-thread", err.getvalue())
+                    self.assertIn("session 2, window 0", err.getvalue())
+                    self.assertIn("Use --windows or --run", err.getvalue())
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertFalse(os.path.exists(js))
+
+    def test_modes_checked_only_in_selected_ledger_rows(self):
+        mixed = self.write("pass.csv", single_thread_ledger() + ledger())
+        code, text = run([mixed, "--windows", "1-1", "--check"])
+        self.assertEqual(code, 0, text)
+        self.assertIn("(split)", text)
+        _, frame, _, split = pass_cost_report.read_ledger(mixed, epochs=(2000, 2001))
+        self.assertIs(split, False)
+        self.assertEqual(frame["frames"], 1)
+
+    def test_single_thread_across_ledger_versions(self):
+        path = self.write("pass.csv", single_thread_ledger(HEADER) + single_thread_ledger())
+        code, text = run([path, "--check"])
+        self.assertEqual(code, 0, text)
+        self.assertIn("2 frames in 2 windows (one command processor thread)", text)
+        self.assertNotIn("recorder busy within its clock", text)
 
     def test_draws_that_do_not_add_up_fail(self):
         path = self.write("pass.csv", ledger(issued_off=1))
