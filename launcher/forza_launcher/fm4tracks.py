@@ -147,6 +147,18 @@ def _tree_size(p: Path) -> int:
 
 # ---- What is installed --------------------------------------------------------------------------
 
+def _track_info(folder: Path):
+    """Listing, replacing and removing a circuit require the same marker."""
+    marker = folder / MARKER
+    try:
+        if not stat.S_ISREG(marker.lstat().st_mode):
+            return None
+        info = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and info.get("key") == folder.name else None
+
+
 def installed(cfg) -> list:
     """The imported circuits, by name: each its track.json (key, folder, name, size, spawn...)."""
     out = []
@@ -157,11 +169,8 @@ def installed(cfg) -> list:
     for d in dirs:
         if d.name.startswith(".") or not d.is_dir():
             continue
-        try:
-            info = json.loads((d / MARKER).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(info, dict) or info.get("key") != d.name:
+        info = _track_info(d)
+        if info is None:
             continue
         info["path"] = str(d)
         out.append(info)
@@ -245,8 +254,8 @@ def _change_circuit(cfg, key):
                 raise Fm4TrackError(f"{p} is a link, not made by Import FM4 tracks. Move it first.")
             if not stat.S_ISDIR(st.st_mode):
                 raise Fm4TrackError(f"{p} is not a folder: it is left alone.")
-        if track.exists() and not (track / MARKER).is_file():
-            raise Fm4TrackError(f"{track} was not made by Import FM4 tracks: it is left alone.")
+            if p == track and _track_info(track) is None:
+                raise Fm4TrackError(f"{track} has no valid {MARKER} for {key}. It is left alone.")
         yield track, mod
         # Only after successful publication or removal. A busy folder can wait until next time.
         _discard_backups(track)
@@ -279,13 +288,16 @@ def remove(cfg, key: str):
     with _change_circuit(cfg, key) as (track, mod):
         # Deleting in place can lose track.json before Windows reports an open file.
         # Move both folders first, just as for a replacement. Never restore a partial tree.
-        chosen = selected(cfg) == key
         with ExitStack() as rollback:
             try:
                 backups = _back_up_pair(track, mod, rollback)
             except OSError as e:
                 raise Fm4TrackError(f"Could not move the circuit aside for removal: {e}") from e
-            if chosen:
+            # An earlier interruption may already have moved the track aside, in which
+            # case selected() falls back to Colorado even though the saved choice remains.
+            settings = cfg.d.get("fm4_tracks")
+            if isinstance(settings, dict) and settings.get("selected") == key:
+                rollback.callback(settings.__setitem__, "selected", key)
                 select(cfg, DEFAULT)
             rollback.pop_all()
         for backup in backups:

@@ -470,7 +470,7 @@ class Publish(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "sentinel").write_text(folder.name)
         for folder in (self.track, self.staged):
-            (folder / fm4tracks.MARKER).write_text("{}")
+            (folder / fm4tracks.MARKER).write_text('{"key":"suzuka"}')
 
     def publish(self):
         fm4tracks._publish(self.cfg, "suzuka", self.staged, self.db)
@@ -500,7 +500,6 @@ class Publish(unittest.TestCase):
         self.check_failed_backup(self.mod)
 
     def test_failed_remove_keeps_both_originals_and_selection(self):
-        (self.track / fm4tracks.MARKER).write_text('{"key":"suzuka"}')
         fm4tracks.select(self.cfg, "suzuka")
         rename = Path.rename
 
@@ -514,6 +513,24 @@ class Publish(unittest.TestCase):
             fm4tracks.remove(self.cfg, "suzuka")
         self.check_originals()
         self.assertEqual(fm4tracks.selected(self.cfg), "suzuka")
+
+    def test_failed_settings_write_restores_selection_with_the_folders(self):
+        fm4tracks.select(self.cfg, "suzuka")
+        with mock.patch.object(self.cfg, "save", side_effect=PermissionError("settings busy")), \
+                self.assertRaisesRegex(PermissionError, "settings busy"):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.check_originals()
+        self.assertEqual(fm4tracks.selected(self.cfg), "suzuka")
+        self.assertEqual(fm4tracks.selected(Config(self.cfg.path)), "suzuka")
+
+    def test_remove_after_interruption_does_not_reselect_on_reimport(self):
+        fm4tracks.select(self.cfg, "suzuka")
+        self.track.rename(self.track.with_name(".suzuka.previous-" + "a" * 32))
+        for _ in range(2):
+            fm4tracks.remove(self.cfg, "suzuka")
+        self.publish()
+        self.assertEqual(fm4tracks.selected(self.cfg), fm4tracks.DEFAULT)
+        self.assertEqual(fm4tracks.selected(Config(self.cfg.path)), fm4tracks.DEFAULT)
 
     @unittest.skipUnless(os.name == "nt", "Windows blocks renaming a folder with an open file")
     def test_remove_with_open_track_file_can_be_retried(self):
@@ -639,6 +656,23 @@ class Publish(unittest.TestCase):
         self.assertTrue(all(p.is_dir() for p in others))
         self.assertEqual((self.track / "sentinel").read_text(), "staged")
         self.assertEqual((self.mod / "sentinel").read_text(), "db")
+
+    def test_unrecognized_marker_cannot_authorize_replacement_or_removal(self):
+        previous = self.earlier_backups()
+        marker = self.track / fm4tracks.MARKER
+        for data in ("bad json", "{}", '{"key":"lemans"}', None):
+            if data is None:
+                marker.unlink()
+            else:
+                marker.write_text(data)
+            self.assertIsNone(fm4tracks.find(self.cfg, "suzuka"))
+            with self.assertRaises(fm4tracks.Fm4TrackError, msg=data):
+                self.publish()
+            with self.assertRaises(fm4tracks.Fm4TrackError, msg=data):
+                fm4tracks.remove(self.cfg, "suzuka")
+            for folder in (self.track, self.mod):
+                self.assertEqual((folder / "sentinel").read_text(), folder.name)
+            self.assertTrue(all((p / "sentinel").read_text() == "older" for p in previous))
 
     def test_remove_retries_cleanup_refused_after_success(self):
         previous = self.earlier_backups()
