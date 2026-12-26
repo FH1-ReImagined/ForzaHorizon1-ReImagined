@@ -28,6 +28,7 @@ change of render target path, graphics adapter or its driver, game build or list
 cleared the driver's shader cache folder the run wrote to."""
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -501,8 +502,17 @@ def _paths_given_twice(plan) -> str:
     return f"{name} is given twice (Advanced > extra arguments): the game would not use either." if name else ""
 
 
-def d3d12_status(plan, vendor="") -> tuple:
-    """status() on Direct3D 12."""
+# Why the card says "Recommended" before the first prebuild on the Direct3D 12 the launcher chose for the Intel Vulkan
+# driver (#725): measured on one 10th generation Intel UHD with driver 31.0.101.2141, 6 starts from an empty shader cache
+# each way (docs/perf.md). Worded so it is true for a 0.5.0 profile whose Direct3D 12 the player may have picked.
+D3D12_INTEL_FIRST = ("Direct3D 12 is set on this PC's Intel graphics. On our 10th generation Intel UHD test "
+                     "laptop, with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from "
+                     "an empty shader cache without the prebuild, and started in all 6 with it.")
+
+
+def d3d12_status(plan, vendor="", recommend_first=False) -> tuple:
+    """status() on Direct3D 12. recommend_first: 'recommended' instead of 'none' while it never ran (the Direct3D
+    12 the launcher chose for the Intel Vulkan driver, Config.d3d12_for_intel_driver)."""
     if _paths_given_twice(plan):
         return "unavailable", _paths_given_twice(plan)
     if not d3d12_supported(plan):
@@ -517,10 +527,12 @@ def d3d12_status(plan, vendor="") -> tuple:
     stamp = read_stamp(plan, "d3d12")
     if not stamp:
         if lst is not None:
-            return "none", ("Adds this launcher's Direct3D 12 pipeline list to the pipelines your game stores "
-                            f"({path.upper()}), then builds them all into the graphics driver's cache.")
-        return "none", (f"Builds the {own:,} pipelines your game stored on Direct3D 12 ({path.upper()}) into the "
-                        "graphics driver's cache, so a start after a driver update does not wait for them.")
+            text = ("Adds this launcher's Direct3D 12 pipeline list to the pipelines your game stores "
+                    f"({path.upper()}), then builds them all into the graphics driver's cache.")
+        else:
+            text = (f"Builds the {own:,} pipelines your game stored on Direct3D 12 ({path.upper()}) into the "
+                    "graphics driver's cache, so a start after a driver update does not wait for them.")
+        return ("recommended", f"{D3D12_INTEL_FIRST} {text}") if recommend_first else ("none", text)
     now = d3d12_identity(plan, path, vendor)
     if stamp.get("path") != now["path"] or stamp.get("stores") != now["stores"] \
             or stamp.get("adapter") != now["adapter"]:
@@ -539,15 +551,87 @@ def d3d12_status(plan, vendor="") -> tuple:
                     + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
 
 
-def status(plan, build_problem_text="", vendor="") -> tuple:
-    """(state, text): 'unavailable', 'none' (never prebuilt here), 'stale' (offer it again: the text
-    says why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
+def status_plan(cfg, game):
+    """The plan the prebuild's status compares with its record: the player's settings, as the prebuild builds for them
+    (battery_saver=False below). Battery saver's --resolution_scale=1 (#1092) would otherwise look like a change of
+    settings since the last prebuild on every start on battery."""
+    from . import game as game_mod
+    # Play and Setup ask at each refresh, on the UI thread: planned offline, as looking for the server on this PC waits
+    # half a second when none runs. On a copy, so the note about a cleaned Gamertag is kept for the real start.
+    view = cfg.with_settings(cfg.settings)
+    view.d["online"] = {**cfg.online, "mode": "offline"}
+    return game_mod.build_plan(view, game, write=False, battery_saver=False, log=lambda _text: None)
+
+
+# Vulkan, before the first prebuild (#1258): measured with an empty cache in docs/shader_prebuild.md.
+VULKAN_FIRST = "Without it, the game builds its pipelines while you play, and new places and cars can stutter."
+# The same for a player whose game has stored PLAYED_PIPELINES or more: every start builds those already.
+VULKAN_PLAYED = ("Your game already stored the pipelines of the places and cars you have seen. This adds the others, "
+                 "so it helps mostly with new ones.")
+PLAYED_PIPELINES = 1000
+XPSO_RECORD = 68 if paths.IS_WINDOWS else 66   # bytes of one stored pipeline (docs/shader_prebuild.md)
+
+
+# How much smaller than the output each upscaling mode draws the scene. DLSS: NVIDIA's documented ratios.
+SCENE_RATIOS = {"smaa": 1.0, "dlaa": 1.0, "quality": 1.5, "balanced": 1.7, "dlss": 2.0, "performance": 2.0,
+                "fsr3_native": 1.0, "fsr3_quality": 1.5, "fsr3_balanced": 1.7, "fsr3_performance": 2.0}
+
+
+def vulkan_stores(plan) -> list:
+    """The files where the game stores its Vulkan pipelines with these settings (the SDK's InitializeShaderStorage):
+    one for each render target path; with split scene/HUD rendering (fbo only) two for each output size and scene
+    scale. Empty when the scene scale of the upscaling mode is not known."""
+    root = cache_root(plan)
+    fsi = _setting(plan, "render_target_path_vulkan") == "fsi"
+    folders, mode = [root], _setting(plan, "fh1_upscaler") or "off"
+    if not fsi and (mode != "off" or (_setting(plan, "fh1_scene_720p_native_hud") or "").lower() == "true"):
+        try:
+            width = int(_setting(plan, "fh1_output_width") or 2560)
+            height = int(_setting(plan, "fh1_output_height") or 1440)
+            scale = (int(_setting(plan, "fh1_native_scene_scale") or 1) if mode == "off"
+                     else math.ceil(height / SCENE_RATIOS[mode] / 720))
+        except (KeyError, ValueError):
+            return []
+        split = root / f"fh1-live-v1-{width}x{height}-{scale}x{scale}"
+        folders = [split / "ui", split / "scene"]
+    return [d / "shaders" / "shareable" / f"{TITLE_ID}.{'fsi' if fsi else 'fbo'}.vk.xpso" for d in folders]
+
+
+def played(plan) -> bool:
+    """The game has stored most of the pipelines a player meets with these settings (Vulkan), from the files' size."""
+    size = 0
+    for f in vulkan_stores(plan):
+        try:
+            size += f.stat().st_size
+        except OSError:
+            pass   # none yet
+    return size // XPSO_RECORD >= PLAYED_PIPELINES
+
+
+def card_state(cfg, game) -> tuple:
+    """status() for these settings and the game Play starts (None: not built yet): what Setup's Prebuild shaders card
+    and Play's note show."""
+    if game is None:
+        return "unavailable", "Build the game first."
+    try:
+        state = status(status_plan(cfg, game), build_problem(cfg), vendor=cfg.gpu_vendor(),
+                       recommend_first=cfg.d3d12_for_intel_driver())
+        # An Intel Vulkan driver the launcher warns about: the step would start the game on it, and it can crash there.
+        return ("none", "") if state[0] == "recommended" and cfg.intel_vulkan_warning() else state
+    except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
+        return "unavailable", str(e)
+
+
+def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
+    """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (the same on Vulkan (#1258) unless
+    played(), and on Direct3D 12 with recommend_first: see d3d12_status), 'stale' (offer it again: the text says
+    why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
     vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
     if build_problem_text:
         return "rebuild", build_problem_text
     which = backend(plan)
     if which == "d3d12":
-        return d3d12_status(plan, vendor)
+        return d3d12_status(plan, vendor, recommend_first)
     if which != "vulkan":
         return "unavailable", PREBUILD_NOT_REGPU if which == "regpu" else PREBUILD_OTHER_API
     lst = list_path()
@@ -558,7 +642,7 @@ def status(plan, build_problem_text="", vendor="") -> tuple:
                                "would not use either.")
     stamp = read_stamp(plan)
     if not stamp:
-        return "none", ""
+        return ("none", VULKAN_PLAYED) if played(plan) else ("recommended", VULKAN_FIRST)
     now = identity(plan, lst)
     # Older stamps stored only explicit command-line values.
     saved_stores = stamp.get("stores")
@@ -658,11 +742,11 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
     d3d12: a Direct3D 12 run, {"limit": s, "stall": s, "exit": s} (D3D12_*_LIMIT): it is stopped
     when it takes longer in all, when its progress stops for `stall` once it started, or when it
     has not exited `exit` after the replay was complete (a game that ignored the flag)."""
-    from .game import clean_shm, log_is_current, log_path_of, prepare_log
+    from .game import clean_shm, log_is_current, log_path_of, prepare_log, session_start
     from .shader_warmup import Monitor
     log_file = log_path_of(plan)
     prepare_log(plan, log)
-    monitor = Monitor(log_file)
+    monitor = Monitor(log_file, start=session_start(plan, log_file))
     env = cleanenv.clean_environment()
     for k in plan.unset:
         env.pop(k, None)
@@ -724,7 +808,8 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
     # before the start) and been written since it started: a run that ended moments ago leaves a
     # recent log, which must not count as this one's (#298 review).
     fresh = log_is_current(plan) and _written_since(log_file, started_at)
-    tail = _log_tail(log_file) if fresh else []
+    # A log that could not be moved aside still holds the last session first: read from where this run began.
+    tail = _log_tail(log_file, start=session_start(plan, log_file)) if fresh else []
     if proc.returncode != 0 or not any(DONE_LINE in line for line in tail):
         if not tail:
             low = console.lower()
@@ -769,12 +854,13 @@ def _console_text(f, max_bytes=16 * 1024) -> str:
         f.close()
 
 
-def _log_tail(log_file, max_bytes=256 * 1024):
+def _log_tail(log_file, max_bytes=256 * 1024, start=0):
+    """The run's last lines, nothing before byte `start` (game.session_start, #1191)."""
     try:
         with open(log_file, "rb") as f:
             f.seek(0, os.SEEK_END)
             size = f.tell()
-            f.seek(max(0, size - max_bytes))
+            f.seek(max(start if start <= size else 0, size - max_bytes))
             data = f.read()
     except (OSError, TypeError):
         return []
@@ -894,7 +980,7 @@ def prebuild(cfg, game, status_cb=None, progress=None, cancelled=None, log=print
     unreadable = datafolder.play_blocker(cfg, game)    # Windows (#1040): the game would stop at once, as at Play
     if unreadable:
         raise PrebuildError(unreadable)
-    plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False)
+    plan = game_mod.build_plan(cfg, game, write=True, log=log, battery_saver=False, import_graphics=False)
     which = backend(plan)
     if which == "d3d12":
         return prebuild_d3d12(cfg, game, plan, status_cb, progress, cancelled, log)

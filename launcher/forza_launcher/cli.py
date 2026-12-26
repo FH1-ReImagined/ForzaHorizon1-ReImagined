@@ -47,7 +47,9 @@ def dry_run():
         return 1
     plan = game.build_plan(cfg, install, write=False)
     from . import gpu
-    print(f"# graphics card: {gpu.label(cfg.gpu_vendor())} (detected: {cfg.gpu.get('name') or 'no'})")
+    detected = cfg.gpu.get("detected", "")
+    found = gpu.display_name(cfg.gpu.get("name", "")) or (gpu.label(detected) if detected else "no")
+    print(f"# graphics card: {gpu.label(cfg.gpu_vendor())} (detected: {found})")
     from . import specs
     print(f"# {specs.describe(cfg.pc_specs())}")
     print(f"# {plan.toml_path}")

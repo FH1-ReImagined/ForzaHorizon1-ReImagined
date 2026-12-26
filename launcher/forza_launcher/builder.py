@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -114,8 +115,8 @@ def project_dir() -> Path | None:
 
 
 def sdk_overlay_archive() -> Path | None:
-    """The patched SDK pieces CI builds (Linux: plugin, runtime, codegen tool; Windows: the whole
-    SDK prefix), shipped next to the launcher."""
+    """The patched SDK pieces CI builds (Linux: plugin, runtime, codegen tool, headers and
+    share/rexglue; Windows: the whole SDK prefix), shipped next to the launcher."""
     name = f"rexglue-overlay-{PLAT}-amd64.tar.gz"
     for d in (paths.app_dir() / "sdk-overlay", paths.LAUNCHER_ROOT / "sdk-overlay", paths.app_dir()):
         if (d / name).is_file():
@@ -878,12 +879,83 @@ def ensure_toolchain(opts: Options, rep: Reporter, lo, hi):
     return tools
 
 
+# The SDK trees the Linux overlay carries (#1195): ReIGlue's headers (the entries of include/ that
+# the SDK's own install rules make: rex/ and the headers it vendors) and the sources the SDK gives a
+# game to compile (share/rexglue/: rex_app.cpp, the entry point). Each replaces the nightly's tree of
+# the same name whole, so no nightly file stays among ReIGlue's; the other entries of include/ (the
+# third-party projects' own headers) stay the nightly's. An overlay made before carried none.
+
+
+def overlay_trees(archive: Path) -> list[str]:
+    """The trees of include/ and share/rexglue/ an overlay archive carries, as SDK-relative paths
+    ("include/rex", "include/toml++", "share/rexglue", or a single header "include/xxhash.h").
+    A member name with a "." or ".." part after a leading "./" names no tree."""
+    found = set()
+    with open(archive, "rb") as raw, tarfile.open(fileobj=raw, mode="r|*") as tar:
+        for member in tar:
+            parts = [part for part in member.name.split("/") if part]  # not Path: it drops "." parts
+            parts = parts[1:] if parts and parts[0] == "." else parts
+            if not parts or any(part in (".", "..") for part in parts):
+                continue
+            if len(parts) >= 2 and parts[0] == "include":
+                found.add(f"include/{parts[1]}")
+            elif len(parts) >= 3 and parts[:2] == ["share", "rexglue"]:
+                found.add("share/rexglue")
+    return sorted(found)
+
+
+def dev_overlay_trees(dev: Path) -> list[str]:
+    """The same for a development overlay: include/'s entries that are ReIGlue's own (not links to
+    the nightly's) and share/rexglue/. An older one links include/ and share/ to the nightly's whole."""
+    trees = []
+    inc = dev / "include"
+    if not inc.is_symlink() and (inc / "rex/version.h").is_file() and not (inc / "rex").is_symlink():
+        trees += [f"include/{e.name}" for e in sorted(inc.iterdir()) if not e.is_symlink()]
+    share = dev / "share/rexglue"
+    if not (dev / "share").is_symlink() and not share.is_symlink() and (share / "rex_app.cpp").is_file():
+        trees.append("share/rexglue")
+    return trees
+
+
+def _remove_tree(stage: Path, tree: str) -> None:
+    """Deletes one of overlay_trees' or dev_overlay_trees' trees from a staged SDK: only a direct
+    child of stage/include or stage/share/rexglue itself, and never through a link."""
+    parts = Path(tree).parts
+    if not ((len(parts) == 2 and parts[0] == "include" and parts[1] not in (".", "..")) or
+            parts == ("share", "rexglue")):
+        raise BuildError(f"The patched SDK names a folder it may not replace: {tree}")
+    parent = stage / parts[0]
+    if parent.is_symlink():
+        raise BuildError(f"The SDK's {parts[0]} folder is a link; not replacing {tree} in it")
+    path = stage / tree
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def apply_overlay(overlay: Path, stage: Path, cancelled=lambda: False) -> None:
+    """Unpacks a Linux overlay archive over the unpacked nightly in stage, as a player's launcher
+    does: the trees of include/ and share/rexglue/ it carries replace the nightly's whole (#1195).
+    CI stages the SDK its game-source tests compile against with this too
+    (launcher/packaging/ci_stage_sdk.py)."""
+    for tree in overlay_trees(overlay):
+        _remove_tree(stage, tree)
+    fetch.extract_tar(overlay, stage, cancelled=cancelled)
+
+
 def sdk_identity(overlay: Path | None, dev: Path | None) -> str:
     ident = f"{pins.SDK_TAG}|{overlay.stat().st_size if overlay else (str(dev) if dev else 'none')}"
     if overlay is None and dev is not None:
         helper = dev / "lib/cmake/rexglue/rexglue_helpers.cmake"
         if helper.is_file():
             ident += "|cmake=" + hashlib.sha256(helper.read_bytes()).hexdigest()
+        # ReIGlue's headers and rex_app.cpp: version.h has the SDK build's time, so a rebuilt
+        # development overlay stages again.
+        trees = dev_overlay_trees(dev)
+        for tree, mark in (("include/rex", "include/rex/version.h"), ("share/rexglue", "share/rexglue/rex_app.cpp")):
+            if tree in trees:
+                ident += f"|{tree}=" + hashlib.sha256((dev / mark).read_bytes()).hexdigest()
     return ident
 
 
@@ -952,8 +1024,9 @@ def ensure_macos_sdk(opts: Options, rep: Reporter, tools, monitor=None) -> Path:
 
 
 def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
-    """The patched SDK prefix: the pinned nightly plus this project's patched plugin, runtime and
-    codegen tool (Linux), or the project's own SDK build (Windows). Returns the prefix."""
+    """The patched SDK prefix: the pinned nightly plus this project's patched plugin, runtime,
+    codegen tool, headers and share/rexglue (Linux), or the project's own SDK build (Windows).
+    Returns the prefix."""
     prefix = sdk_dir(opts.root)
     marker = prefix / ".forza-sdk-ready"
     overlay = sdk_overlay_archive()
@@ -979,7 +1052,7 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
         rep.status("Unpacking the SDK")
         fetch.extract_zip(arc, stage, strip=1, cancelled=rep.cancelled)
         if overlay is not None:
-            fetch.extract_tar(overlay, stage, cancelled=rep.cancelled)
+            apply_overlay(overlay, stage, cancelled=rep.cancelled)
         else:  # development: the checkout's own overlay
             for rel in ("lib/librexgpu-xenos.so", "lib/librexruntime.so", "bin/rexglue",
                         "lib/cmake/rexglue/rexglue_helpers.cmake"):
@@ -988,6 +1061,12 @@ def ensure_sdk(opts: Options, rep: Reporter, lo, hi) -> Path:
                 dst = stage / rel
                 dst.unlink(missing_ok=True)
                 shutil.copy2((dev / rel).resolve(), dst)
+            for tree in dev_overlay_trees(dev):
+                _remove_tree(stage, tree)
+                if (dev / tree).is_dir():
+                    shutil.copytree(dev / tree, stage / tree, symlinks=False)
+                else:
+                    shutil.copy2(dev / tree, stage / tree)
         for rel in ("bin/rexglue", "lib/librexgpu-xenos.so", "lib/librexruntime.so"):
             if not (stage / rel).is_file():
                 raise BuildError(f"The patched SDK is missing {rel}")

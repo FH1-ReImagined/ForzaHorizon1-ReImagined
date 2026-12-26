@@ -30,9 +30,12 @@
 # The defaults are this project's own clone and overlay: RecompiledHaloReach uses
 # ~/rexglue-sdk-src and ~/rexglue-sdk-patched, and the two may differ.
 #
-# Only the plugin, the runtime and bin/rexglue are taken from this build; every other SDK
-# file in the overlay is a symlink into the nightly, so they must be built from a ReIGlue
-# revision based on the nightly's exact commit to stay ABI-compatible with it.
+# The plugin, the runtime, bin/rexglue, the CMake helpers, the headers (include/) and the sources
+# the SDK gives a game to compile (share/rexglue/: rex_app.cpp, the entry point) are taken from
+# this build (#1195; on Windows the overlay is a whole ReIGlue install). Every other SDK file in
+# the overlay (the static libraries, the package files) is a symlink into the nightly, so they
+# must be built from a ReIGlue revision based on the nightly's exact commit to stay
+# ABI-compatible with it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -123,15 +126,71 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # threads, waits for every one, and logs SHADER_WARMUP: D3D12 progress lines (#1074).
 # and 1300 (ReIGlue #99): shader_prebuild_only also ends the run on Direct3D 12, and a prebuild run
 # with store_shaders off is refused there (#1074).
-# The pin is ReIGlue main at #99's merge commit, so it also takes what main had gained since the
-# previous pin: 0681, 0690 and 0691 (native renderer R1 test aids, scene surface and scene marks,
-# off unless a test environment variable asks for them or the game sends the marks, which it does
-# not yet), 1201 (a Debug-build fix for the GPU profiler) and
-# 1210-1220 (macOS, kept to Apple builds by 1220).
+# ReIGlue main at #99's merge commit also took what main had gained before it: 0681, 0690 and 0691
+# (native renderer R1 test aids, scene surface and scene marks, off unless a test environment
+# variable asks for them or the game sends the marks, which it does not yet), 1201 (a Debug-build
+# fix for the GPU profiler) and 1210-1220 (macOS, kept to Apple builds by 1220).
+# and 1240 (ReIGlue #71): with fh1_hud_seed_copy (default off; nothing sets it) a probe copies the
+# first equal-grid split HUD seed on Vulkan instead of blitting it; off, nothing changes.
+# and 1310 (ReIGlue #102): Linux: the PROCMAP_QUERY lookup of 0028 is always built (headers older
+# than Linux 6.11 compiled it out), so on kernel 6.11 or newer a write-watch fault no longer reads
+# all of /proc/self/maps; older kernels fall back to reading it, as before (#559).
+# and 1270 (ReIGlue #95): three SPIR-V shortcuts for weak GPUs (spirv_specialize_texture_signs,
+# spirv_fast_pixel_math, spirv_implicit_lod_2d_quad), each off by default; off, the shaders are
+# byte for byte as before (#1031).
+# and 1280 (ReIGlue #96): resolve_into_current_textures (Vulkan, off by default): a texture a resolve
+# writes in part loads only the rows it wrote instead of loading whole when next used (#1032).
+# and 1350 (ReIGlue #105): after a Vulkan device loss the log lists the draws that were in flight
+# with the unfinished one; gpu_device_lost_fault_info (off by default) adds the driver's own fault
+# report where VK_EXT_device_fault is offered (#1131).
+# and 1360 (ReIGlue #106): a window close with keyboard and mouse on no longer deadlocks (the game
+# kept running after X or Alt+F4 with the window focused); the close watchdog stays the backstop (#1079).
+# and 1380 (ReIGlue #108): Direct3D 12 objects get names (d3d12_object_names, on by default, only
+# while DRED is on), so a device loss report says what was at the fault address (#1093).
+# and 1390 (ReIGlue #109): Direct3D 12 readback buffers are released only after their last copy has
+# run, and the device loss report says how full the readback maps were (#1093).
+# and 1400 (ReIGlue #110): the frame cost CSV's cpu_write_fault_ms is a write-watch fault's whole
+# handling, timed in nanoseconds on every platform (it read 0 on Linux); the column keeps its name (#1176).
+# and 1410 (ReIGlue #110): Linux: a commit on an existing reservation checks the range with one
+# PROCMAP_QUERY ioctl per mapping instead of reading all of /proc/self/maps under the global lock,
+# so the frame where the world comes back after a race quit is shorter (#1176).
+# and 1420 (ReIGlue #111): the window title and the F3 overlay's build line say "ReIGlue v..."
+# (were "rexglue-v..."); on Linux the title since #1195, when the overlay started carrying ReIGlue's
+# headers and rex_app.cpp (before, Linux builds compiled the nightly's).
+# and 1430 (ReIGlue #112): the frame cost CSV (fh1_frame_cost_csv) on Direct3D 12 too, the same
+# 48 columns as Vulkan's; rows flushed once a second on both renderers (#1198).
+# and 1440 (ReIGlue #113): fh1_gpu_profile (GPU time per kind of work and per render pass) on
+# Direct3D 12 too, the same log lines and CSV as Vulkan's (#1085).
+# and 1450 (ReIGlue #114): d3d12_readback_release (a test switch, off by default): Direct3D 12
+# readback buffers no longer needed are kept for reuse or destroyed late, to test #1093's device losses.
+# and 1460 (ReIGlue #115): the frame cost CSV's four thread timers (53 columns now): the decoder's
+# CPU time, the time with the ring empty, the game waits for the recorder's stores and the present
+# step waits, only while the CSV is written (#607).
+# and 1490 (ReIGlue #118): Vulkan: an occlusion query open at a submission's end is ended outside
+# the render pass, as it was begun (a validation error, no visible change) (#1216).
+# and 1500 (ReIGlue #119): Vulkan: a readback buffer let go of is destroyed only after the GPU is done
+# with its last copy (a crash with readback_resolve=fast past 256 readback keys) (#1182).
+# and 1510 (ReIGlue #120): Vulkan: Direct3D's clear view of a 1x depth buffer drawn on that 1x render
+# target where that is exact (vulkan_clear_view_on_owner; on by default since 1590) (#1221).
+# and 1370 (ReIGlue #107): ForzaInputWheelUsers(), an optional read-only export of the guest users that
+# have a racing wheel (unused by the game until #1135: no change) (#878).
+# and 1550 (ReIGlue #124): FORZA_TEST_SHADOW_CEILING, a Vulkan test aid that turns the sun shadow maps'
+# resolves and reloads off for a timing measurement (off unless the variable is set: no change) (#1233).
+# and 1470 (ReIGlue #116): Vulkan and Direct3D 12: the deferred command stream grows without a zero
+# fill (a little less CPU per draw; fh1_deferred_stream_fill, a test setting, 0 by default) (#607).
+# and 1560 (ReIGlue #125): on Windows every integrated GPU gets the draw limit of 100 per submission on
+# both renderers (Linux and Wine unchanged; tools/test_submission_watch.cpp: 512 records) (#1131).
+# and 1570 (ReIGlue #126): FORZA_TEST_A2M (log, off, nodither), a test aid for the green cockpit that
+# logs and can change the alpha-to-mask constant on both renderers (off unless the variable is set: no
+# change) (#1235).
+# and 1590 (ReIGlue #127): Vulkan: vulkan_clear_view_on_owner (1510) on by default: at render scale 1
+# without the upscalers' separate scene and HUD or VR, the sun shadow map's clears no longer cost two
+# depth transfers each (about 12 ms a frame on an Intel UHD) (#1221).
+# The pin is ReIGlue main at #127's merge commit (1590 since 4f53094).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=a3d8a64a2df4e68e1749c48d8caf7f4ccb26ad27  # ReIGlue main at #99's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300
+REIGLUE_COMMIT=8ee75037256a13c06d33eca05501b38d0e564840  # ReIGlue main at #127's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510, 1370, 1550, 1470, 1560, 1570, 1590
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
@@ -312,10 +371,58 @@ built="$SRC/out/linux-amd64/Release/librexgpu-xenos.so"
 mkdir -p "$OVERLAY/lib"
 for entry in "$NIGHTLY"/*; do
     case "$(basename "$entry")" in
-        lib|bin) ;;
+        lib|bin|include|share) ;;  # include and share: below
         *) ln -sfn "$entry" "$OVERLAY/$(basename "$entry")" ;;
     esac
 done
+# BEGIN sdk headers
+# The headers and share/rexglue/ come from ReIGlue's own install rules (#1195), as on Windows.
+# Before, they were the nightly's: a Linux game compiled the nightly's rex_app.cpp (no 0392 pad
+# check, no 1170 reason in the GPU plugin message) and its version.h, and code built against the
+# nightly's class layouts called ReIGlue's runtime, and the window title said rexglue-v (the pin
+# has 1420, which names ReIGlue there, but in version.h, which the game compiles).
+# Only the SDK's own install rules run (CMAKE_INSTALL_LOCAL_ONLY: the third-party projects' rules
+# want files this build does not make, such as SDL's test library), into a scratch prefix, with
+# HOME there too (the install registers the prefix in ~/.cmake/packages); only include/ and
+# share/rexglue/ are kept. Those rules install rex/ and the headers the SDK vendors (disruptorplus,
+# renderdoc, toml++, simde, xxHash, o1heap, imgui, spirv-tools); the headers that third-party
+# projects install themselves (fmt, spdlog, SDL3, Vulkan, VMA, Tracy, utf8cpp: submodules at the
+# nightly's commits) stay links to the nightly's, and so do share/'s other folders (licences, the
+# Vulkan registry: nothing a game compiles).
+headers_stage="$SRC/out/fh1-sdk-headers"
+rm -rf "$headers_stage"
+mkdir -p "$headers_stage/home"
+HOME="$headers_stage/home" cmake -DCMAKE_INSTALL_PREFIX="$headers_stage/prefix" \
+    -DCMAKE_INSTALL_CONFIG_NAME=Release -DCMAKE_INSTALL_LOCAL_ONLY=ON \
+    -P "$SRC/out/build/linux-amd64/cmake_install.cmake" > "$headers_stage/install.log" 2>&1 ||
+    { cat "$headers_stage/install.log" >&2; echo "installing ReIGlue's headers failed" >&2; exit 1; }
+for rel in include/rex/version.h include/rex/rex_app.h share/rexglue/rex_app.cpp; do
+    [ -f "$headers_stage/prefix/$rel" ] || { echo "ReIGlue's install has no $rel" >&2; exit 1; }
+done
+# Older overlays linked include/ and share/ to the nightly's: remove those links (only the
+# links), then swap the new trees in by rename.
+for dir in "$OVERLAY/include" "$OVERLAY/share"; do
+    [ -L "$dir" ] && rm "$dir"
+done
+rm -rf "$OVERLAY/.include.new" "$OVERLAY/.include.old"
+cp -a "$headers_stage/prefix/include" "$OVERLAY/.include.new"
+for entry in "$NIGHTLY"/include/*; do
+    [ -e "$OVERLAY/.include.new/$(basename "$entry")" ] || ln -s "$entry" "$OVERLAY/.include.new/"
+done
+[ -d "$OVERLAY/include" ] && mv "$OVERLAY/include" "$OVERLAY/.include.old"
+mv "$OVERLAY/.include.new" "$OVERLAY/include"
+rm -rf "$OVERLAY/.include.old"
+mkdir -p "$OVERLAY/share"
+for entry in "$NIGHTLY"/share/*; do
+    [ "$(basename "$entry")" = rexglue ] || ln -sfn "$entry" "$OVERLAY/share/$(basename "$entry")"
+done
+rm -rf "$OVERLAY/share/.rexglue.new"
+cp -a "$headers_stage/prefix/share/rexglue" "$OVERLAY/share/.rexglue.new"
+rm -rf "$OVERLAY/share/rexglue"
+mv "$OVERLAY/share/.rexglue.new" "$OVERLAY/share/rexglue"
+rm -rf "$headers_stage"
+echo "SDK headers and share/rexglue: $OVERLAY/include, $OVERLAY/share/rexglue"
+# END sdk headers
 for entry in "$NIGHTLY"/lib/*; do
     # The plugin and runtime are installed below (atomically); never swap them for a symlink.
     # lib/cmake is a directory of its own (below).
