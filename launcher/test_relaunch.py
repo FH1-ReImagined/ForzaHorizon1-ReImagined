@@ -115,6 +115,21 @@ class RelaunchTests(unittest.TestCase):
         self.assertEqual(len(self.starts()), game.RELAUNCH_LIMIT + 1)
         self.assertIn("The game keeps restarting itself; not starting it again", self.messages)
 
+    def test_benchmark_reference_folder_is_independent_of_the_selected_save(self):
+        cfg = game.Config(self.dir / "launcher.json")
+        home = self.dir / "data"
+        cfg.advanced["data_root"] = str(home)
+        cfg.online["mode"] = "offline"
+        install = game.GameInstall(self.dir, self.dir / game.EXE)
+        xuid = "1234567890ABCDEF"
+        for mode, root in (("own", home), ("xenia", home / f"xenia-{xuid}")):
+            with self.subTest(mode=mode):
+                cfg.profile.update(mode=mode, xenia_xuid=xuid)
+                plan = game.build_plan(cfg, install, write=False, log=lambda _: None)
+                self.assertIn(f"--user_data_root={root}", plan.argv)
+                self.assertEqual(plan.env["FORZA_BENCHMARK_PROFILE"], str(home / "benchmark-profile"))
+                self.assertFalse((home / "benchmark-profile").exists())
+
     def test_restarts_spaced_over_the_window_are_not_limited(self):
         s = self.session("0")
         s.start()

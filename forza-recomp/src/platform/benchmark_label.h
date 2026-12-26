@@ -3,6 +3,7 @@
 #pragma once
 
 #include <charconv>
+#include <utility>
 #include <string>
 #include <string_view>
 
@@ -24,13 +25,29 @@ inline int Int(std::string_view s, int fallback) {
   return r.ec == std::errc() && v > 0 ? v : fallback;
 }
 
+inline std::string_view UpscalerLabel(std::string_view mode) {
+  constexpr std::pair<std::string_view, std::string_view> labels[] = {
+      {"metalfx_spatial", "MetalFX Spatial"}, {"metalfx_temporal", "MetalFX Temporal"},
+      {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"},
+      {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_native", "FSR Native AA"},
+      {"fsr1_quality", "FSR 1 Quality"}, {"fsr1_balanced", "FSR 1 Balanced"},
+      {"fsr1_performance", "FSR 1 Performance"}, {"quality", "DLSS Quality"},
+      {"balanced", "DLSS Balanced"}, {"dlss", "DLSS Performance"},
+      {"dlaa", "DLAA"}, {"smaa", "SMAA"},
+  };
+  for (const auto& [key, label] : labels) {
+    if (mode == key) return label;
+  }
+  return mode;
+}
+
 // With an upscaler: its output size and name. Without one the output size cvars are unused
 // (their defaults read 2560 x 1440): the scene the game draws and the filter that scales it.
 inline std::string SettingsLabel(const LabelInputs& in) {
   const std::string cap = std::string(in.frame_rate) + " FPS cap";
   if (!in.upscaler.empty() && in.upscaler != "off")
     return std::string(in.output_width) + " x " + std::string(in.output_height) + "  /  " +
-           std::string(in.upscaler) + "  /  " + cap;
+           std::string(UpscalerLabel(in.upscaler)) + "  /  " + cap;
   const int scale = Int(in.resolution_scale, 1);
   const bool small = in.scene_resolution == "540";
   const int w = (small ? 960 : 1280) * scale, h = (small ? 540 : 720) * scale;

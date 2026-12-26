@@ -2,6 +2,7 @@
 // page geometry and controller. No second game's assets or translated code.
 // tu_address_map: TU4 addresses
 #include "../platform/native_pause_scene.h"
+#include "../platform/benchmark.h"
 #include "../platform/native_pause_backdrop.h"
 #include "../platform/ultrawide.h"
 #include "../platform/online_photo.h"
@@ -51,7 +52,6 @@ REXCVAR_DEFINE_BOOL(forza_native_pause, false, "Interface",
                     "Use the experimental FH1-native tabbed pause menu");
 extern "C" REX_FUNC(__imp__sub_827DFB18);
 extern "C" REX_FUNC(__imp__sub_827DAB28);
-extern "C" REX_FUNC(__imp__sub_827DE0D0);
 extern "C" REX_FUNC(__imp__sub_827618F8);
 extern "C" REX_FUNC(__imp__sub_827540F8);
 extern "C" REX_FUNC(__imp__XamUserGetName);
@@ -300,33 +300,13 @@ void Label(Native& ui, const Donor& d, uint32_t node,
     state.text.insert_or_assign(node, text);
   }
 }
-void PaperUV(Native& ui, const Donor& d, uint32_t paper) {
-  // These are the image records in the verified pristine garage papers.
-  // Their first U offsets crop narrow strips for the original tape/timer.
-  for (const uint32_t hash : {0xde7bb086u, 0xebf2ce08u, 0x2b443d36u,
-                             0x660a8466u, 0xa0110228u, 0xe0dc09b7u, 0x54741897u}) {
-    for (const auto image : Descendants(ui.base, paper, hash)) {
-      const auto wrapper = Read(ui.base, image + 4);
-      if (!wrapper || Read(ui.base, wrapper + 4) != image ||
-          GuestPtr(ui.base, wrapper + 0xa)[0] != 7) continue;
-      const auto object = Read(ui.base, wrapper);
-      if (object) {
-        const bool u = ui.Scalar(d.presentation, image, "positionu", 0);
-        const bool v = ui.Scalar(d.presentation, image, "positionv", 0);
-        if (!u) Write(ui.base, object + 0xb4, std::bit_cast<uint32_t>(0.f));
-        if (!v) Write(ui.base, object + 0xb8, std::bit_cast<uint32_t>(0.f));
-        if (!u || !v) ui.Call(0x82f1d8f0, {0, wrapper, image});
-      }
-    }
-  }
-}
 void BindTexture(Native& ui,const Donor& d,uint32_t material,std::string_view path) {
   ui.SetMaterialTexture(d.presentation, material, path);
 }
 void BindSolid(Native& ui,const Donor& d,uint32_t material) {
   BindTexture(ui,d,material,R"(GAME:\Media\UI\Textures\UI4\Native_Menu\panel_solid.tga)");
   ui.CropImage(material,0,0,1,1);
-  PaperUV(ui,d,material);
+  RestorePaperUV(ui,d,material);
 }
 bool BindCard(Native& ui, Card& card, bool tab = false) {
   // Resolved against the pristine garage triplet; exact names are validated
@@ -369,8 +349,8 @@ bool BindCard(Native& ui, Card& card, bool tab = false) {
   }
   if (card.frame_material) BindSolid(ui,card.donor,card.frame_material);
   BindSolid(ui,card.donor,card.material);
-  if (card.progress_fill) PaperUV(ui, card.donor, card.progress_fill);
-  if (card.progress_track) PaperUV(ui, card.donor, card.progress_track);
+  if (card.progress_fill) RestorePaperUV(ui, card.donor, card.progress_fill);
+  if (card.progress_track) RestorePaperUV(ui, card.donor, card.progress_track);
   return Require("card", "BigPane01.Material866", card.material);
 }
 std::string Description(std::string_view id, bool enabled) {
@@ -626,7 +606,7 @@ bool BindHeader(Native& ui) {
   if(grade.veil)BindSolid(ui,d,grade.veil.material);
   if(grade.vignette){
     BindTexture(ui,d,grade.vignette.material,R"(GAME:\Media\UI\Textures\Horizon\Loading\Masks\LD_Vignette.tga)");
-    PaperUV(ui,d,grade.vignette.material);
+    RestorePaperUV(ui,d,grade.vignette.material);
     ui.CropImage(grade.vignette.material,0,0,1,1);
   }
   return true;
@@ -2003,6 +1983,7 @@ void Destroy(PPCContext& ctx, uint8_t* base, uint32_t screen) {
 }
 void AfterBind(PPCContext& ctx, uint8_t* base, uint32_t screen) {
   native_quit::Cancel();
+  if (benchmark::CurrentScreen() == benchmark::Screen::results) return;
   if (rex::cvar::GetFlagByName("forza_native_pause") != "true") return;
   const auto* kernel = REX_KERNEL_STATE();
   const auto* runtime = kernel ? kernel->emulator() : nullptr;
@@ -2459,11 +2440,6 @@ extern "C" REX_FUNC(sub_827DAB28) {
   const auto screen = ctx.r3.u32;
   __imp__sub_827DAB28(ctx, base);
   forza::native_pause_scene::Page(ctx, base, screen, true);
-}
-extern "C" REX_FUNC(sub_827DE0D0) {
-  const auto screen = ctx.r3.u32;
-  __imp__sub_827DE0D0(ctx, base);
-  forza::native_pause_scene::Tick(ctx, base, screen);
 }
 extern "C" REX_FUNC(sub_827618F8) {
   const auto screen=ctx.r3.u32;

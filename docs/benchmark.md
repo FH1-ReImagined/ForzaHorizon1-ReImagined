@@ -1,16 +1,32 @@
 # In-game benchmark (Title Update 4)
 
-Open **BENCHMARK** on the main menu, then choose **RUN BENCHMARK**. The game restarts into an offline, independent copy of your saved profile and opens Recaro Rush (FR02). Its native race AI drives the player car; you do not need to drive to the event marker or operate the race menu.
+Open **Settings** on the title screen, then press **X** for **Run Benchmark**. Save any graphics changes before starting. The game restarts into an offline copy of the dedicated reference save and opens Recaro Rush (FR02). The run starts automatically and requires no driving input.
 
-The current graphics flags are preserved across the benchmark restart and restored when returning to the normal game.
+The first 15 seconds after the car moves are settling time. The next 60 seconds are measured with the regular race HUD. The results page shows average FPS, 1% low, P99 frame time, and a graph of peak frame times across the run. The full trace is saved in `frames.csv`.
 
-The first 15 seconds after the car moves are settling time. The next 60 seconds are measured. Results show average FPS, 1% low, P99 frame time and a frame-time graph. **RUN AGAIN** starts from another fresh copy; **BACK** returns to the normal game session. B cancels an active run.
+- **A · Run Again** starts with another copy of the same reference save.
+- **X · Graphics Settings** opens the normal graphics menu. Save there and press Back to return to the results, then run again with the changed settings.
+- **B · Back** returns to the normal game and restores the graphics settings from before the benchmark. During a race, **B** cancels the run.
+
+## Install the reference save
+
+Use a TU4 save that has finished the festival introduction and can drive Recaro Rush. Pick a base-game car and keep its tune, camera, assists, and difficulty fixed. Everyone comparing results should use the same reference folder. The launcher uses `benchmark-profile` in its data folder for every choice of career profile. A direct game launch uses the same folder in `user_data_root`, or an absolute path from `FORZA_BENCHMARK_PROFILE`.
+
+The reference folder holds one saved profile and a `profile-xuid.txt` file containing the profile's original 16-digit hex XUID. Keep the content folder name from the original install. A migrated Xenia save can have a different XUID from its content folder.
+
+```text
+benchmark-profile/
+  profile-xuid.txt
+  <content-owner>/4D5309C9/00000001/ForzaProfile/
+    ForzaProfile
+    ...other files in the saved profile...
+```
 
 ## How the race starts
 
 After the restart the game loads single player, and the benchmark waits until Recaro Rush is listed among the world's
 events. It asks for the event once the game draws smoothly: at least 8 seconds after the event appeared, and with no
-frame over 1 second during the last 10 seconds. While it waits, the card says "Waiting for smooth frames". On a PC
+frame over 1 second during the last 10 seconds. On a PC
 that already draws smoothly it asks at 8 seconds. While shaders are still being built it can wait a minute or more,
 and at most 2 minutes after the event appeared it asks anyway. The run gives up if no frame comes for 60 seconds, if
 the event is not requested within 15 minutes of the start, or if the race has not started within 30 minutes.
@@ -25,9 +41,16 @@ start has no burst of shader builds to wait for.
 
 ## Comparing settings
 
-Use a profile that has completed the festival introduction. Keep the same car, camera, difficulty, output resolution and frame cap between runs. Warm the route once before recording comparisons. Settling time does not precompile all shaders, and native AI traffic and collisions can vary. This is a fixed event with the current player car, not a fully deterministic replay or a fixed-car hardware ranking.
+Hold output resolution and frame cap constant when comparing other settings. Warm the route once before recording comparisons. Settling time does not precompile all shaders, and race traffic and collisions can vary even with the same save.
 
 The graph preserves each bucket's longest interval. Measurements come from guest VdSwap intervals and include real stalls; they do not count generated frames or the display's refresh rate. The 1% low is the reciprocal of the mean of the slowest ceil(N/100) intervals. P99 uses the nearest-rank interval. Losing the race session or remaining stationary for ten seconds invalidates the run.
+
+The first race tick after 60 seconds of elapsed time ends the measurement. The first recorded swap
+starts the trace, and each later swap ends one interval. Check `seconds` in `result.json` before
+comparing runs. Gaps before the first swap and after the last can shorten the trace considerably.
+The 60-second timeout applies to each gap separately, including the gap from the last warmup frame
+to the first recorded swap. If a gap reaches that limit, the run is incomplete (`benchmark_stalled`)
+even if drawing resumes before the next race tick.
 
 ## Files and save isolation
 
@@ -38,7 +61,7 @@ Each run writes an independent profile and its reports under `user_data_root/ben
 - `result.json`: validity, timing summary and stall counts, and how the event was requested (`start_request`,
   `start_held_seconds`, `start_requests`, `start_refused`, `start_not_asked`).
 
-Writable profiles are copied byte-for-byte; no profile is hard-linked. Installed DLC packages may be hard-linked as immutable inputs. No downloaded profile, game assets or screenshots are needed in the source repository.
+Writable profiles are copied byte-for-byte. Only installed DLC packages may be hard-linked as immutable inputs. Use ordinary directories for `benchmark-profile`, `benchmarks` and the DLC tree. Staging refuses symbolic links and Windows junctions in those locations. No downloaded profile, game assets or screenshots are needed in the source repository.
 
 On Windows, the DLC setup uses extended filesystem paths. Adding the benchmark's
 timestamped directory to a deep DLC installation can exceed the traditional 260-character
@@ -55,12 +78,6 @@ log records TU4 and 21 DLC packages despite the report form saying none. The log
 no timezone or game commit, so its timestamp cannot establish whether the installed
 binary contained #399. It does not establish a separate no-DLC failure.
 
-Closing setup with B and reopening it needs a separate confirmation press. Input is
-only polled while the dialog is visible, so remembering the previous screen alone
-cannot detect a close/reopen cycle. Each dialog entry resets the pad edge history;
-the opening A press and a continued hold cannot also start a benchmark. This addresses
-the immediate second-open restart reported in #374, separately from its DLC setup error.
-
 ## The event's request (#725)
 
 `FORZA_BENCHMARK_REQUEST` (testing) chooses how the benchmark asks for its event
@@ -68,7 +85,7 @@ the immediate second-open restart reported in #374, separately from its DLC setu
 
 | Value | What it does |
 | --- | --- |
-| `gate` (the default) | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared; the card says "Waiting for smooth frames" meanwhile. With drawing already steady it asks at 8 s |
+| `gate` (the default) | Waits for steady drawing (no frame over 1 s for 10 s), at most 2 minutes after the event appeared. With drawing already steady it asks at 8 s |
 | `fixed` | Asks 8 s after the event appeared, as before #725 |
 | `retry` | Asks at 8 s, and again 60 s after a request while the world is still paused, no loading has begun and frames are steady, at most twice; a try skipped because the event's script is busy counts as one. It does not help a cold Direct3D 12 start: there the script sits at status 5 and takes no request, so every try is skipped |
 | `both` | The gate and asking again |
@@ -130,18 +147,17 @@ ctest --test-dir build/benchmark-tests --output-on-failure
 ```
 
 The session fixtures compile the actual session implementation for base and TU4,
-stubbing only the process restart and race callbacks. They check close/reopen input,
-one restart after a fresh confirmation, invalid and consumed request markers, setup
+stubbing only the process restart and race callbacks. They check that repeated
+start requests queue a single restart, invalid and consumed request markers, setup
 failure without an automatic retry, independent copied saves, settings restoration
 and the return marker. They start no game or GPU. For a rendered retest on a disposable
-profile, open Benchmark, press B, then reopen it with A and hold A: setup must remain
-visible until release and another A press. That fresh press must restart once and
-start the copied offline session. Record the build, input method and original-profile
+profile, press X from title-screen Settings to restart once and start the copied
+offline session. Record the build, input method and original-profile
 hashes separately from these fixtures.
 
 The title regression repeats each stock choice 20 times with both one and two
 extra rows, checking local/world transforms and child geometry after every
-modal, plus benchmark setup, departure and restoration. Graphics activation
+modal, plus departure and restoration. Graphics activation
 also goes through the actual open/hide code with a mocked native allocator and
 page queue: failed allocations keep the visible rows shifted, successful opens
 restore only when hiding the rows, and ten open/hide/Back/layout cycles do not
@@ -150,22 +166,21 @@ native input repeat, render labels or emulate a physical controller. The
 release workflow runs these tests in `sdk-linux`.
 
 For scripted title-menu navigation, use explicit short taps such as
-`FORZA_AUTOPRESS="28:DOWN:0.08,29:DOWN:0.08,30:DOWN:0.08,35:DOWN:0.08"`
+`FORZA_AUTOPRESS="28:DOWN:0.08,29:DOWN:0.08,30:DOWN:0.08"`
 after reaching the menu. The default 0.3-second hold can trigger native button
-repeat after about 0.2 seconds, even with a full second between presses. With
-0.08-second taps, four Down presses from Single Player should select Multiplayer,
-Horizon Rally, Graphics, then Benchmark. Check the hold duration when diagnosing
-skipped rows; test timing is relative to the first input poll, not process launch.
+repeat after about 0.2 seconds, even with a full second between presses. Three
+short Down presses from Single Player select Settings, where X starts the
+benchmark. Test timing is relative to the first input poll.
 
 For the maintainer's runtime retest (#138 and #223), start offline on a disposable
-profile copy. From Single Player, use three distinct Down taps to reach Graphics
-and a fourth to reach Benchmark, then navigate back through all five rows.
+profile copy. From Single Player, use three distinct Down taps to reach Settings,
+then navigate back through all four rows. Open Settings to reach Benchmark.
 Repeatedly select and dismiss each stock choice that opens a dialog, including
 Horizon Rally's Xbox LIVE profile dialog and Multiplayer Unavailable. Check that
 each highlighted label remains on its own row while the dialog is open and after
 dismissal. When Single Player leaves the title, return to a fresh title screen
-before repeating. Also inspect Rally while moving focus onto Graphics, then
-activate Graphics and inspect the opening transition frame by frame: Rally
+before repeating. Also inspect Rally while moving focus onto Settings, then
+activate Settings and inspect the opening transition frame by frame: Rally
 must stay in its own row until the title list is hidden. Go Back and repeat the
 navigation and opening transition. Record
 physical-controller testing separately from scripted taps, including OS, GPU,

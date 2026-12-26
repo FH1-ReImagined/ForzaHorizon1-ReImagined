@@ -24,8 +24,10 @@ int main() {
            std::string("2560 x 1440 scene  /  bilinear  /  60 FPS cap"));
   CHECK_EQ(SettingsLabel({"", "2560", "1440", "", "720", "cas", "60"}),
            std::string("1280 x 720 scene  /  AMD CAS  /  60 FPS cap"));
-  // With one: its output and name, as before.
+  // With one: its output size and settings-menu label.
   CHECK_EQ(SettingsLabel({"fsr3_quality", "1920", "1080", "2", "540", "fsr", "60"}),
-           std::string("1920 x 1080  /  fsr3_quality  /  60 FPS cap"));
+           std::string("1920 x 1080  /  FSR 3 Quality  /  60 FPS cap"));
+  CHECK_EQ(SettingsLabel({"metalfx_spatial", "2560", "1440", "2", "720", "bilinear", "60"}),
+           std::string("2560 x 1440  /  MetalFX Spatial  /  60 FPS cap"));
   std::puts("benchmark label: ok");
 }
