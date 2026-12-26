@@ -18,6 +18,7 @@ class ReplayPad {
     if (capture_.load() == on) return;
     std::lock_guard lock(mutex_);
     capture_ = on;
+    if (!on) inherited_bumpers_ = 0;
     UpdateRoute();
   }
 
@@ -49,18 +50,23 @@ class ReplayPad {
   // Driving triggers remain the driver's. Consume the camera sticks and replay
   // buttons before FH1 sees them. A held dismiss button must not leak on exit.
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
-    if (!active_.load() && !held_.load()) return;
+    if (!capture_.load() && !held_.load()) return;
     std::lock_guard lock(mutex_);
     constexpr uint16_t commands = 0x7380;  // A, B, X, LB, RB, right stick press
     if (!active_) {
+      // A menu can use either bumper to change tabs while replay is suspended.
+      if (capture_) inherited_bumpers_ = buttons & 0x0300;
       held_ = uint16_t(held_.load() & buttons);
       buttons &= ~held_.load();
       return;
     }
     const uint16_t now = buttons & commands;
-    if (!first_) current_.pressed |= uint16_t(now & ~current_.buttons);
+    // Scrubbing uses held buttons, so suppress each menu bumper until released.
+    inherited_bumpers_ &= now;
+    const uint16_t routed = now & ~inherited_bumpers_;
+    if (!first_) current_.pressed |= uint16_t(routed & ~current_.buttons);
     first_ = false;
-    current_.buttons = now;
+    current_.buttons = routed;
     held_ = now;
     buttons &= ~commands;
     for (unsigned i = 0; i < 4; ++i) {
@@ -98,6 +104,7 @@ class ReplayPad {
   bool world_paused_ = false;
   std::atomic<uint32_t> pause_menu_{0};
   bool first_ = true;
+  uint16_t inherited_bumpers_ = 0;
   CameraPad current_;
 };
 inline ReplayPad& ReplayController() { static ReplayPad pad; return pad; }

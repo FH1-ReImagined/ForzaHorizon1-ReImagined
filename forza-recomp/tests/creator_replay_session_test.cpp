@@ -143,4 +143,25 @@ int main() {
   b = 0; pad.Route(b, sticks);
   b = 0x1000; pad.Route(b, sticks);
   assert(b == 0 && pad.Poll().pressed == 0x1000);
+
+  // A bumper used to change pause tabs must not scrub on resume. Releasing
+  // one direction re-arms it without waiting for the other bumper.
+  pad.BindPauseMenu(30);
+  b = 0x0300; pad.Route(b, sticks);
+  assert(b == 0x0300);
+  pad.UnbindPauseMenu(30);
+  b = 0x0300; pad.Route(b, sticks);
+  assert(!b && !pad.Poll().buttons);
+  b = 0x0100; pad.Route(b, sticks);
+  assert(!b && !pad.Poll().buttons);
+  b = 0x0300; pad.Route(b, sticks);
+  assert(!b && pad.Poll().buttons == 0x0200);
+  b = 0; pad.Route(b, sticks);
+  b = 0x0100; pad.Route(b, sticks);
+  assert(!b && pad.Poll().buttons == 0x0100);
+  pad.BindPauseMenu(31);
+  b = 0; pad.Route(b, sticks);
+  pad.UnbindPauseMenu(31);
+  b = 0x0100; pad.Route(b, sticks);
+  assert(!b && pad.Poll().buttons == 0x0100);  // Fresh on the first gameplay poll.
 }
