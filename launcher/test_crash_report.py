@@ -48,6 +48,23 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("UNIQUE_ID", report.body)
         self.assertNotIn("private.example", report.body)
 
+    def test_fatal_error_exit_code_explains_itself_and_includes_log_line(self):
+        # #1094: game's own fatal-error stop (TU4 sub_82CC9750 / disc sub_82C09F00) exits with FATAL_ERROR_EXIT_CODE (77).
+        self.assertEqual(game.FATAL_ERROR_EXIT_CODE, 77)
+        self.assertNotIn(game.FATAL_ERROR_EXIT_CODE, (game.RELAUNCH_EXIT_CODE, game.CPU_EXIT_CODE))
+        self.log.write_text(
+            "[error] [core] [t1] FORZA: game stopped with a fatal error (sub_82CC9750): "
+            "r3=00000001 r4=00000002 r5=00000003 r6=00000004 lr=8255EF60\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(game.exit_is_crash(self.plan, game.FATAL_ERROR_EXIT_CODE))
+        reason = game.crash_reason(self.plan, game.FATAL_ERROR_EXIT_CODE)
+        self.assertIn("internal fatal error", reason)
+        self.assertIn("forza.log", reason)
+        self.assertNotIn("XUID", reason)
+        self.assertIn("sub_82CC9750", reason)
+        self.assertIn("lr=8255EF60", reason)
+
     def test_private_paths_profiles_endpoints_and_secrets_are_removed(self):
         self.cfg.profile.update(xenia_xuid="E000123456789ABC", xenia_content="D:/my-private-content")
         self.cfg.advanced.update(extra_env="PRIVATE_TOKEN=secret-value", extras_toml='private = "secret-value"')
@@ -86,6 +103,16 @@ class ReportTests(unittest.TestCase):
         self.assertIn("forza_car_tuning = True", crash_report.collect(self.plan, 134, context).body)
         self.plan.argv.append("--forza_car_tuning=false")
         self.assertEqual(crash_report.launch_context(self.cfg, self.plan)["settings"]["forza_car_tuning"], "false")
+
+    def test_native_pause_menu_is_recorded_at_launch(self):
+        # A crash with the opt-in pause menu open (#1098) must show that the menu was on.
+        self.assertIn("forza_native_pause", crash_report.SETTING_KEYS)
+        self.cfg.settings["forza_native_pause"] = True
+        self.plan.toml_text += "forza_native_pause = true\n"
+        context = crash_report.launch_context(self.cfg, self.plan)
+        self.cfg.settings["forza_native_pause"] = False
+        self.assertIs(context["settings"]["forza_native_pause"], True)
+        self.assertIn("forza_native_pause = True", crash_report.collect(self.plan, 134, context).body)
 
     def test_known_internal_heap_stop_is_explained_and_raw_evidence_is_preserved(self):
         from test_game_exit import HEAP_FAILURE

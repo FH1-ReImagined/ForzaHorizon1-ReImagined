@@ -281,7 +281,8 @@ class MacBuild(unittest.TestCase):
         runtime = self.root / "data/runtime"
         install = game.GameInstall(runtime, runtime / "forza")
         self.touch(runtime, ("update/default.xex",))
-        with patch.object(paths, "data_home", return_value=runtime.parent):
+        with patch.object(paths, "standard_data_home", return_value=runtime.parent), \
+                patch.object(paths, "data_home", return_value=runtime.parent):
             plan = game.build_plan(cfg, install, write=False)
             self.assertEqual(plan.argv[0], str(install.exe))  # Install from before app bundles.
             from forza_launcher import macos_game

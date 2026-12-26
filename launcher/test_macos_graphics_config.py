@@ -155,6 +155,9 @@ class MacGraphicsConfig(unittest.TestCase):
         self.cfg.gpu["vendor"] = "nvidia"
         self.cfg.settings.update(fh1_upscaler="metalfx_temporal", present_effect="fsr3")
         self.assertFalse(dlss.enabled(self.cfg))
+        # An old PC adapter in the saved profile must not turn off the Mac upscaler at Play.
+        with patch.object(dlss, "card_name", return_value="NVIDIA GeForce GTX 1650 Ti"):
+            self.assertEqual(dlss.fallback(self.cfg), {})
         self.assertFalse(fsr3.enabled(self.cfg))
         self.assertEqual(self.toml()["present_effect"], "fsr")
 

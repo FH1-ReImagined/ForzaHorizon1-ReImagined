@@ -276,6 +276,8 @@ protected:
       } else if (results) {
         ImGui::SetWindowFontScale((performance_font ? 0.7f : 1.6f) * scale);
         ImGui::TextWrapped("%s", view.status.c_str());
+        if (!view.advice.empty())
+          ImGui::TextWrapped("%s", view.advice.c_str());
         ImGui::TextDisabled("%s", view.settings.c_str());
         if (view.valid) {
           ImGui::Spacing();

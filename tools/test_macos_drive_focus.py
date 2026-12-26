@@ -45,7 +45,7 @@ function run() {
         focus_game_window(child)
         args, = run.call_args.args
         self.assertEqual(args[:3], ["/usr/bin/osascript", "-l", "JavaScript"])
-        self.assertTrue(args[3].endswith("/macos_drive_focus.js"))
+        self.assertEqual(Path(args[3]), Path(__file__).with_name("macos_drive_focus.js"))
         self.assertEqual(args[4:], ["12345"])
 
     @patch("macos_drive_test.subprocess.run")

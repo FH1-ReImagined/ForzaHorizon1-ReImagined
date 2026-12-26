@@ -244,10 +244,10 @@ elif IS_MACOS:
         platform="macos", restart=True)
 
 add("forza_antialiasing", "Anti-aliasing", "Display", "choice", "game",
-    "Game default preserves guest MSAA. SMAA 1x is spatial and needs no NVIDIA runtime. "
+    "Game default uses the game's own anti-aliasing, as set in Scene anti-aliasing (MSAA). SMAA 1x is spatial and needs no NVIDIA runtime. "
     "DLAA and FSR Native AA are temporal at output resolution. A separate method is available "
     "only with upscaling off; filtering occurs before the native HUD.", "Picture",
-    choices=[("game", "Game default (MSAA)"), ("smaa", "SMAA 1x"),
+    choices=[("game", "Game default"), ("smaa", "SMAA 1x"),
              *([("dlaa", "NVIDIA DLAA")] if IS_WINDOWS else []),
              ("fsr3_native", "FSR Native AA (TAA)")], restart=True)
 add("swap_post_effect", "Anti-aliasing post effect", "Display", "choice", "none",
@@ -306,7 +306,7 @@ add("world_shadow_detail", "Shadow detail", "Display", "choice", "console",
     "30 FPS at Console: no sun shadows outside the cockpit view by day, and from dusk to dawn only the "
     "cars cast shadows (the headlights still light the road). On a 10th-generation Intel UHD with one "
     "memory module it made the built-in benchmark 72% faster on Vulkan (7.7 to 13.3 FPS) and 53% faster on "
-    "Direct3D 12 (6.2 to 9.5 FPS), with a 540p scene and anti-aliasing off. "
+    "Direct3D 12 (6.2 to 9.4 FPS), with a 540p scene and anti-aliasing off. "
     "Nothing sets it for you; not used with ReGPU (experimental).",
     "World detail",
     choices=[("very_low", "Very low (below console)"), ("console", "Console"), ("high", "High"),
@@ -333,6 +333,14 @@ add("world_car_detail", "Car detail", "Display", "choice", "console",
     "in-game Graphics screen, where it applies without a restart.",
     "World detail",
     choices=[("console", "Console"), ("high", "High"), ("ultra", "Ultra")])
+add("world_lighting", "Lighting", "Display", "choice", "console",
+    "Console is the game's own look: a warm, yellow tint on the sun, the ground bounce and the "
+    "haze. Realistic keeps each light's brightness but makes its colour closer to real daylight "
+    "(the sun stays warm at sunrise and sunset) and lightens the colour grading. Shadow depth "
+    "stays the game's; shadows follow the sky light's colour. It adds no GPU work. Also in the "
+    "in-game Graphics screen, where it applies without a restart. See docs/graphics-detail.md.",
+    "World detail",
+    choices=[("console", "Console"), ("realistic", "Realistic")])
 add("livery_bake_scale", "Paint job detail", "Display", "choice", 1,
     "Sharper vinyls and decals on cars in free roam and races. The Paint Shop shows your "
     "design at full detail, but for driving the game draws it into a 1024x1024 texture per car, "
