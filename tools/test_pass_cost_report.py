@@ -287,6 +287,18 @@ class ReportTest(unittest.TestCase):
         self.assertIn("2 frames in 2 windows (one command processor thread)", text)
         self.assertNotIn("recorder busy within its clock", text)
 
+    def test_wrapped_edram_bases(self):
+        # The ledger stores raw RB_COLOR_INFO and RB_DEPTH_INFO. Bit 11 of each
+        # base wraps to the same tile in the 2048-tile Xenos EDRAM.
+        segment = row(0, 1, "02040000", "p4 #0", "segment", rt_surface="00000500",
+                      rt_color="00030842", rt_depth="00010FFF")
+        frame = row(0, 1, "00000000", "frame", "frame")
+        path = self.write("pass.csv", "\n".join([",".join(HEADER), segment, frame]) + "\n")
+        labels, _, _, _ = pass_cost_report.read_ledger(path)
+        self.assertEqual(labels["02040000"]["rt"], "1280 1x c3@66 d1@2047")
+        self.assertEqual(pass_cost_report.rt_name("00000500", "00030042", "000107FF"),
+                         labels["02040000"]["rt"])
+
     def test_draws_that_do_not_add_up_fail(self):
         path = self.write("pass.csv", ledger(issued_off=1))
         code, text = run([path, "--check"])

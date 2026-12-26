@@ -7,7 +7,7 @@ window). With --fh1_gpu_profile and --fh1_gpu_profile_csv=<gpu> the GPU profile'
 "pass|<label>|<class>|<layer>|<kind>" too. This prints, a frame on average over the windows
 chosen:
 
-  - per label (in stream order): the render targets of its first draw, segments, the render
+  - per label (in stream order): the first available target sample, segments, the render
     thread's CPU and flush time, the decoder's and the recorder's time, IssueDraw's time for the
     draws and the resolves, the draws submitted by the game, decoded, skipped by a predicate and
     issued, and the GPU's time;
@@ -166,8 +166,9 @@ def rt_name(surface, color, depth):
     """RB_SURFACE_INFO / RB_COLOR_INFO / RB_DEPTH_INFO as pitch, MSAA, formats, EDRAM bases."""
     s, c, d = int(surface, 16), int(color, 16), int(depth, 16)
     pitch, msaa = s & 0x3FFF, 1 << ((s >> 16) & 3)
-    return "%u %ux c%u@%u d%u@%u" % (pitch, msaa, (c >> 16) & 0xF, c & 0xFFF, (d >> 16) & 1,
-                                     d & 0xFFF)
+    # EDRAM wraps every 2048 tiles. Both base fields exclude register bit 11.
+    return "%u %ux c%u@%u d%u@%u" % (pitch, msaa, (c >> 16) & 0xF, c & 0x7FF, (d >> 16) & 1,
+                                     d & 0x7FF)
 
 
 def gpu_lines(f):
@@ -341,6 +342,9 @@ def report(labels, frame, per_window, gpu, delta, proc, split, render):
                  "decoder%s; rec = recorder busy; issue/copy = IssueDraw's draws/resolves; "
                  "sub/dec/skip/iss = draws submitted, decoded, skipped by a predicate, issued; gpu "
                  "= GPU profile" % ("" if split else " (the whole command processor)"))
+    lines.append("targets = pitch in pixels, MSAA, color 0 and depth format@tile from the first "
+                 "selected segment row per label with nonzero rt_surface. The ledger omits the "
+                 "viewport, write mask and other color slots.")
     lines.append("")
     deleted = any(e["sums"]["rec_skipped"] or e["sums"]["rec_skipped_copies"]
                   for e in labels.values())
