@@ -952,8 +952,9 @@ The **Bindings** card on the Controls page binds a device's inputs by pressing t
 Pick a connected controller or wheel (a wheel is what the game's wheel driver takes for one: SDL's wheel type
 or a wheel-like name, or any unmapped joystick with Racing wheel set to On). The live view shows a wheel's raw
 axes (bars) and buttons (numbered lamps) and a controller's mapped sticks, triggers and buttons by name. Each
-game action has a row with its current input, **Bind**, **Clear** and **Reset to default**; inputs bound twice
-are listed. Bind takes the first input that changes from where it was when Bind was pressed (an input already
+game action has a row with its current input, **Bind**, **Clear** and **Reset to default**. In a narrow window
+the input moves below the action so all three buttons stay in view. The editor lists inputs bound twice.
+Bind takes the first input that changes from where it was when Bind was pressed (an input already
 held counts only after it is released), gives up after 10 seconds, and Esc cancels it.
 
 - **Wheels** read and write the wheel driver's own settings in their formats: `wheel_axes`, `wheel_buttons`,

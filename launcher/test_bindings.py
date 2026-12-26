@@ -548,6 +548,27 @@ class EditorTests(unittest.TestCase):
         self.assertFalse(self.ed.capture)
         self.assertEqual(dict(self.cfg.settings), before)
 
+    def test_row_actions_fit_the_minimum_window_with_the_controller_badge(self):
+        from PySide6.QtCore import QSize
+        from PySide6.QtWidgets import QScrollArea
+        from forza_launcher.ui import theme
+        from forza_launcher.ui.controller_widgets import button_icon
+        theme.load_fonts()
+        self.page.setStyleSheet(theme.stylesheet())
+        self.page.resize(634, 550)  # 900 × 620 minus the sidebar and body margins and header
+        self.page.show()
+        self.addCleanup(self.page.close)
+        scroll = self.page.findChild(QScrollArea)
+        row = self.row("rb")
+        row.reset.setIcon(button_icon("A"))
+        row.reset.setIconSize(QSize(24, 24))
+        self.step()
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        for button in (row.bind, row.clear, row.reset):
+            self.assertGreaterEqual(button.width(), button.minimumSizeHint().width())
+            self.assertTrue(row.rect().contains(button.geometry()))
+        self.assertGreaterEqual(row.value.y(), row.title.y() + row.title.height())
+
     def test_navigation_ignores_the_device_while_binding(self):
         from forza_launcher.gamepad import State
         from forza_launcher.ui.gamepad import Navigation

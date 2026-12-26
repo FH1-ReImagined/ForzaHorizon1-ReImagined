@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import bindings, paths
@@ -174,13 +174,19 @@ class BindingRow(QWidget):
         self.title.setTextFormat(Qt.PlainText)   # device names
         self.title.setMinimumWidth(150)
         self.title.setWordWrap(True)
-        lay.addWidget(self.title, 3)
         self.value = QLabel("")
         self.value.setTextFormat(Qt.PlainText)
         self.value.setObjectName("muted")
         self.value.setMinimumWidth(120)
         self.value.setWordWrap(True)
-        lay.addWidget(self.value, 3)
+        # Let the current binding wrap below its action so the buttons stay reachable.
+        names = QFormLayout()
+        names.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        names.setFormAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        names.setHorizontalSpacing(10)
+        names.setVerticalSpacing(2)
+        names.addRow(self.title, self.value)
+        lay.addLayout(names, 1)
         self.bind = QPushButton("Bind")
         self.bind.setAccessibleName(f"Bind {action.label}")
         self.bind.clicked.connect(lambda: bind(self))
@@ -190,7 +196,6 @@ class BindingRow(QWidget):
         self.reset = QPushButton("Reset to default")
         self.reset.setAccessibleName(f"Reset {action.label} to default")
         self.reset.clicked.connect(lambda: reset(self))
-        self.bind.setMinimumWidth(90)
         for b in (self.bind, self.clear, self.reset):
             b.setCursor(Qt.PointingHandCursor)
             lay.addWidget(b)
