@@ -110,6 +110,12 @@ unchanged). A slot can include several devices, enumeration of other devices and
 for the SDK lock. `-1` means no read. `other` covers the remaining time, including wheel
 capability queries into the SDK, scripted input and menu hooks.
 
+`GetState lock` shows how much of each corresponding read went into acquiring the initial
+SDK input lock. It includes the lock lookup and any scheduling delay during acquisition.
+It excludes subsequent enumeration and device work. The game sums only the acquisitions
+inside the reported reads. A zero means less than one microsecond, and `-1` means no read
+or a runtime without the optional `ForzaInputGetStateLockNs` export.
+
 Compare nearby `FORZA_STALL` samples. Wall time includes scheduling delays. A slow slot
 alone cannot identify a device or backend, and a poll that never returns cannot log its
 timing. No controller identifiers or button values are recorded.
