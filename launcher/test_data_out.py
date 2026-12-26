@@ -31,6 +31,10 @@ class DataOutSettings(unittest.TestCase):
             cfg = config.Config(Path(folder) / 'launcher.json')
             cfg.settings.update(data_out=True, data_out_ip='192.168.1.2', data_out_port=12345,
                                 data_out_rate=30, data_out_format='fm7')
+            cfg.save()
+            cfg = config.Config(cfg.path)
+            self.assertEqual(cfg.settings['data_out_ip'], '192.168.1.2')
+            self.assertEqual(data_out.environment(cfg.settings)['FORZA_DATA_OUT_IP'], '192.168.1.2')
             text = config.render_toml(cfg)
             self.assertNotIn('data_out', text)
             self.assertTrue(all(s.restart for s in schema.S if s.key.startswith('data_out')))

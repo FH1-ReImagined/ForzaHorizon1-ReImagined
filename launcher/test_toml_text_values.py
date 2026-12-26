@@ -168,10 +168,13 @@ class Settings(Folder):
             for text in TEXTS:
                 cfg = self.config()
                 cfg.settings[key] = text
-                want = schema.coerce(s, scalar_text(text))
                 with self.subTest(key=key, text=text):
                     flat = self.rendered(cfg)
-                    self.assertEqual(flat.get(key, s.default), want)
+                    if key in config.LAUNCHER_ONLY:
+                        self.assertNotIn(key, flat)
+                    else:
+                        want = schema.coerce(s, scalar_text(text))
+                        self.assertEqual(flat.get(key, s.default), want)
 
     def test_a_custom_server_reads_back(self):
         cfg = self.config()
