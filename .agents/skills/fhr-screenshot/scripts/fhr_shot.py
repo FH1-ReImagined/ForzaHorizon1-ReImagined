@@ -187,6 +187,38 @@ def wayland_session() -> bool:
     return session == "wayland" or (not session and bool(os.environ.get("WAYLAND_DISPLAY")))
 
 
+def x11_fields(query, window: str) -> dict[str, str]:
+    info = query("xwininfo", "-id", window)
+    return dict(re.findall(r"^ +([A-Za-z -]+): +(\S+)", info, re.MULTILINE))
+
+
+def x11_unobscured(query, window: str, box: tuple[int, int, int, int]) -> bool:
+    # Focus doesn't exclude popups. xwininfo lists root children front to
+    # back, with each frame's descendants (including the client) indented.
+    tree = query("xwininfo", "-root", "-tree")
+    rows = re.findall(r"^( +)(0x[0-9a-fA-F]+) ", tree, re.MULTILINE)
+    frames = []
+    for indent, xid in rows:
+        if indent == rows[0][0]:
+            frames.append(xid)
+        if int(xid, 16) == int(window):
+            break
+    else:
+        return False
+
+    left, top, right, bottom = box
+    for xid in frames[:-1]:
+        fields = x11_fields(query, xid)
+        if fields["Class"] == "InputOnly" or fields["Map State"] != "IsViewable":
+            continue
+        x, y = int(fields["Absolute upper-left X"]), int(fields["Absolute upper-left Y"])
+        borders = 2 * int(fields["Border width"])
+        if (x < right and x + int(fields["Width"]) + borders > left and
+                y < bottom and y + int(fields["Height"]) + borders > top):
+            return False
+    return True
+
+
 def x11_window_rect(match: str = "") -> tuple[int, int, int, int] | None:
     """Find a visible game-owned window and read its absolute client position."""
     if (not sys.platform.startswith("linux") or wayland_session() or
@@ -209,10 +241,7 @@ def x11_window_rect(match: str = "") -> tuple[int, int, int, int] | None:
                 title = query("xdotool", "getwindowname", window).strip()
                 if not title or (match and match.casefold() not in title.casefold()):
                     continue
-                info = query("xwininfo", "-id", window)
-                fields = dict(re.findall(
-                    r"^\s*(Absolute upper-left X|Absolute upper-left Y|Width|Height):\s*(-?\d+)\s*$",
-                    info, re.MULTILINE))
+                fields = x11_fields(query, window)
                 width, height = int(fields["Width"]), int(fields["Height"])
                 if width >= 320 and height >= 200:
                     candidates.append((width * height, window, capture_box(
@@ -228,7 +257,12 @@ def x11_window_rect(match: str = "") -> tuple[int, int, int, int] | None:
         active = ""
     for _, window, box in candidates:
         if window == active:
-            return box
+            try:
+                if x11_unobscured(query, window, box):
+                    return box
+            except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+                pass
+            raise SystemExit("Keep the game window unobscured and try again, or use --run-dir.")
     raise SystemExit("Bring the game window to the foreground and try again, or use --run-dir.")
 
 
@@ -265,6 +299,8 @@ def window(out: Path, match: str) -> Path:
         raise SystemExit("Game window not found. Use --run-dir for exact game output.")
     options = {"all_screens": True} if sys.platform == "win32" else {"xdisplay": ""}
     with ImageGrab.grab(bbox=bbox, **options) as image:
+        if sys.platform.startswith("linux") and x11_window_rect(match) != bbox:
+            raise SystemExit("Game window changed during capture. Try again or use --run-dir.")
         image.save(out)
     return out
 

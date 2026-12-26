@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,13 +9,23 @@ from PIL import Image
 
 
 class WindowCaptureTest(unittest.TestCase):
-    def test_x11_uses_game_pid_and_absolute_client_bounds(self):
+    @contextmanager
+    def x11_replies(self):
         replies = {
             ("xdotool", "search", "--onlyvisible", "--pid", "42"): "250\n",
             ("xdotool", "getwindowname", "250"): "Forza Horizon 1: ReImagined\n",
             ("xwininfo", "-id", "250"): (
                 "  Absolute upper-left X:  -910\n  Absolute upper-left Y:  180\n"
-                "  Width:  800\n  Height:  450\n"
+                "  Width:  800\n  Height:  450\n  Border width: 0\n"
+            ),
+            ("xwininfo", "-root", "-tree"): (
+                "     0x10 (overlay)\n     0x20 (frame)\n"
+                "        0xfa (client)\n     0x30 (behind)\n"
+            ),
+            ("xwininfo", "-id", "0x10"): (
+                "  Class: InputOutput\n  Map State: IsViewable\n"
+                "  Absolute upper-left X:  -110\n  Absolute upper-left Y:  180\n"
+                "  Width:  115\n  Height:  88\n  Border width: 0\n"
             ),
             ("xdotool", "getactivewindow"): "250\n",
         }
@@ -26,7 +37,40 @@ class WindowCaptureTest(unittest.TestCase):
             patch.object(shot.subprocess, "check_output",
                          side_effect=lambda args, **kwargs: replies[tuple(args)]),
         ):
+            yield replies
+
+    def test_x11_uses_game_pid_and_absolute_client_bounds(self):
+        with self.x11_replies():
             self.assertEqual(shot.x11_window_rect(), (-910, 180, -110, 630))
+
+    def test_x11_refuses_overlay_even_when_game_stays_active(self):
+        with (
+            self.x11_replies() as replies,
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(shot.ImageGrab, "grab") as grab,
+        ):
+            overlay = ("xwininfo", "-id", "0x10")
+            replies[overlay] = replies[overlay].replace("-110", "-111")  # One column overlaps.
+            out = Path(directory) / "shot.png"
+            with self.assertRaisesRegex(SystemExit, "unobscured.*--run-dir"):
+                shot.window(out, "")
+            grab.assert_not_called()
+            self.assertFalse(out.exists())
+            replies[overlay] = replies[overlay].replace("IsViewable", "IsUnMapped")
+            self.assertEqual(shot.x11_window_rect(), (-910, 180, -110, 630))
+
+    def test_x11_discards_capture_if_client_moves(self):
+        with self.x11_replies() as replies, tempfile.TemporaryDirectory() as directory:
+            def move(**kwargs):
+                client = ("xwininfo", "-id", "250")
+                replies[client] = replies[client].replace("-910", "-950")
+                return Image.new("RGB", (800, 450))
+
+            out = Path(directory) / "shot.png"
+            with patch.object(shot.ImageGrab, "grab", side_effect=move):
+                with self.assertRaisesRegex(SystemExit, "changed.*--run-dir"):
+                    shot.window(out, "")
+            self.assertFalse(out.exists())
 
     def test_wayland_window_mode_refuses_to_capture_desktop(self):
         with (
