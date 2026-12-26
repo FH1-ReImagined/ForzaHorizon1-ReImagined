@@ -980,7 +980,8 @@ held counts only after it is released), gives up after 10 seconds, and Esc cance
   needed to block another saved profile for the same model or `*`. It restores the default inputs without
   deleting the other saved profiles. The SDK already treats an exact empty profile as the default mapping.
 
-The editor reads SDL joysticks itself (`gamepad.Joysticks`, the same SDL as the navigation). While a Bind or a
+The editor reads SDL joysticks itself (`gamepad.Joysticks`, the same SDL as the navigation). If the next poll
+comes after the ten-second deadline, the editor cancels Bind and leaves the saved input alone. While a Bind or a
 calibration runs, gamepad navigation ignores that device and afterwards waits for it to be neutral, so the
 presses that bind never move the launcher's focus. Changes go through the Settings page, which shows them,
 saves and rewrites `forza.toml`. `launcher/test_bindings.py` covers the strings, defaults, conflicts,

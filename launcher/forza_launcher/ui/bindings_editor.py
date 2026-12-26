@@ -1046,8 +1046,9 @@ class BindingsEditor(QWidget):
             row, detector, deadline = self.binding
             parts, baseline = self.bind_parts
             merged = self.read_parts(parts, snap, baseline)[0] if parts else snap
+            if time.monotonic() >= deadline:
+                self.cancel("Nothing was pressed: binding cancelled.")
+                return
             found = detector.feed(merged)
             if found is not None:
                 self.finish(row, found, parts)
-            elif time.monotonic() > deadline:
-                self.cancel("Nothing was pressed: binding cancelled.")
