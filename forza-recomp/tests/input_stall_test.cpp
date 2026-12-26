@@ -49,10 +49,10 @@ int main() {
   }
   Check(lines == 0 && reads == 1, "fast call executes once and logs nothing");
   Check(EarlyReturn(false) == 1 && lines == 1, "200 ms inclusive without an SDK read");
-  Check(last.host_us == 200000 && last.sdk_us == 0, "host only");
+  Check(last.other_us == 200000 && last.state_us == 0, "no SDK state read");
   for (auto value : last.reads_us) Check(value == -1, "missing read");
   Check(EarlyReturn(true) == 2 && lines == 2, "unroutable request");
-  Check(last.total_us == 207000 && last.sdk_us == 7000 && last.reads_us[kDirect] == 7000,
+  Check(last.total_us == 207000 && last.state_us == 7000 && last.reads_us[kDirect] == 7000,
         "direct forwarding");
   {
     Timer timing(Record);
@@ -60,7 +60,7 @@ int main() {
     timing.ReadSdk(2, [] { FakeClock::current += 210ms; });
     FakeClock::current += 12ms;
   }
-  Check(lines == 3 && last.total_us == 232000 && last.host_us == 22000,
+  Check(lines == 3 && last.total_us == 232000 && last.other_us == 22000,
         "host time before and after a routed read");
   Check(last.reads_us == std::array<int64_t, 5>{-1, -1, 210000, -1, -1}, "routed slot");
   {
@@ -73,10 +73,52 @@ int main() {
       FakeClock::current += 5ms;
     }
   }
-  Check(lines == 4 && reads == 5 && last.total_us == 200000 && last.sdk_us == 180000 &&
-            last.host_us == 20000, "combined call crosses the threshold");
+  Check(lines == 4 && reads == 5 && last.total_us == 200000 && last.state_us == 180000 &&
+            last.other_us == 20000, "combined call crosses the threshold");
   Check(last.reads_us == std::array<int64_t, 5>{0, 30000, 60000, 90000, -1},
         "zero time and absent reads are distinct");
+
+  auto poll = [](unsigned slot, auto elapsed) {
+    Timer timing(Record);
+    timing.ReadSdk(slot, [&] { FakeClock::current += elapsed; });
+  };
+  poll(0, 110ms);
+  poll(0, 110ms);
+  Check(lines == 4, "no frame boundaries yet");
+  Timer::OnMainFrame();
+  poll(0, 110ms);
+  Timer::OnMainFrame();
+  poll(2, 110ms);
+  FakeClock::current += 1s;
+  std::thread other([&] { poll(0, 110ms); poll(0, 110ms); });
+  other.join();
+  poll(2, 40ms);
+  Check(lines == 4, "ignore other frames, other threads and gaps between calls");
+  {
+    Timer timing(Record);
+    timing.ReadSdk(0, [] { FakeClock::current += 45ms; });
+    FakeClock::current += 5ms;
+  }
+  Check(lines == 5 && last.calls == 3 && last.total_us == 200000 && last.state_us == 195000 &&
+            last.other_us == 5000, "individually short calls reach 200 ms in one main frame");
+  Check(last.reads_us == std::array<int64_t, 5>{45000, -1, 150000, -1, -1},
+        "sum repeated reads, keep unpolled slots absent");
+  poll(1, 150ms);
+  poll(1, 150ms);
+  Check(lines == 5, "at most one cumulative report per frame");
+  poll(kDirect, 230ms);
+  Check(lines == 6 && last.calls == 1 && last.total_us == 230000 && last.reads_us[kDirect] == 230000,
+        "a slow call still reports on its own");
+
+  Timer::OnMainFrame();
+  {
+    Timer outer(Record);
+    poll(1, 120ms);
+  }
+  poll(1, 80ms - 1ns);
+  Check(lines == 6, "nested time is counted only once and never rounded up");
+  poll(0, 1ns);
+  Check(lines == 7 && last.calls == 3 && last.total_us == 200000, "exact frame threshold");
 
   // The budget belongs to the process, regardless of reporting callback or thread.
   static std::atomic<unsigned> concurrent_lines{0};
