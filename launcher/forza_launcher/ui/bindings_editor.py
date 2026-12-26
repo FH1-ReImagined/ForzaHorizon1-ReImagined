@@ -6,7 +6,7 @@ import time
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from .. import bindings, paths
 from ..paths import IS_WINDOWS
@@ -438,6 +438,22 @@ class BindingsEditor(QWidget):
         self.timer.setInterval(33)
         self.timer.timeout.connect(self.poll)
         self.show_device()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Wrapping earlier rows can move the focused button without a focus change.
+        QTimer.singleShot(0, self, self._show_focused_action)
+
+    def _show_focused_action(self):
+        button = self.table_box.focusWidget()
+        if button is None or not button.hasFocus():
+            return
+        parent = self.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QScrollArea):
+                parent.ensureWidgetVisible(button, 20, 20)
+                return
+            parent = parent.parentWidget()
 
     # --- device -------------------------------------------------------------------------------
     def start(self, backend=None):
