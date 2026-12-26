@@ -39,7 +39,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
         .orbit = held(Key::kMenu) || held(Key::kLMenu) || held(Key::kRMenu),
         .replay = held(Key::kF6), .pause = held(Key::kMultiply),
         .earlier = held(Key::kOem4), .later = held(Key::kOem6),
-        .jump = held(Key::kHome), .hud = held(Key::kH)};
+        .jump = held(Key::kHome), .hud = held(Key::kH), .photo_swap = held(Key::kT)};
   }
   HudKeys Take() {
     std::lock_guard lock(mutex_);

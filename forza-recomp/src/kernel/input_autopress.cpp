@@ -1,5 +1,5 @@
 #include "../platform/creator_replay_pad.h"
-#include "../platform/drone_camera.h"
+#include "../platform/drone_mode.h"
 // forza - controller routing (every pad drives player 1) and scripted input for tests.
 //
 // Routing: the runtime signs in one profile, on user 0, and gives each SDL pad its own
@@ -553,6 +553,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   if (!connected) {
     if (user == 0) {
       forza::drone::Pad().Clear();
+      forza::drone::photo.ClearPad();
       PadState disconnected;
       forza::replay::ReplayController().Route(disconnected.buttons, disconnected.sticks);
     }
@@ -578,7 +579,13 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
           ~forza::LiveFriendsPad(state.buttons, state.sticks[0], state.sticks[1], block_all, base, &social_pause));
     }
     if (block_all) state = PadState{};
-    if (auto& camera = forza::drone::Pad(); camera.Enabled()) {
+    if (auto& photo = forza::drone::photo; photo.Open()) {
+      // The stock photo screen runs while gameplay and replay are suspended.
+      if (own_pad_read || block_all || social_pause || auto_pause || forza::benchmark::WantsPad())
+        photo.ClearPad();
+      else
+        photo.Route(state.buttons, state.sticks);
+    } else if (auto& camera = forza::drone::Pad(); camera.Enabled()) {
       if (own_pad_read || block_all || social_pause || auto_pause || forza::benchmark::WantsPad() ||
           forza::replay::ReplayController().Suspended())
         camera.ObserveInactive(raw_buttons);

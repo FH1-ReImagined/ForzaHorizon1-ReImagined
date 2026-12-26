@@ -27,6 +27,10 @@
 // Big Shot: its nine tiles are rendered one after the other, which a running world would tear
 // apart. Online, photo mode's check for it (sub_827E4130) answers no, so RB stays STANDARD.
 #include "../platform/online_photo.h"
+#include "../platform/drone_mode.h"
+#include "../platform/pause_car_access.h"
+#include "../platform/xr.h"
+#include "../kernel/live.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 #include "../platform/readback_wait.h"
@@ -43,6 +47,19 @@
 
 REXCVAR_DEFINE_BOOL(forza_online_photo, false, "Interface",
                     "Photo mode in online free roam and lobbies: one frame, the session keeps running");
+
+bool forza::drone::Allowed() {
+#if FORZA_TU4
+  if (online_photo::Active() || xr::CockpitActive() || xr::SessionRunning() ||
+      REXCVAR_QUERY(bool, vr_head_pose_test) || REXCVAR_QUERY(bool, mnk_mode)) return false;
+  uint32_t presence = 0, region = 0;
+  const bool known = LiveLocalActivity(presence, region);
+  return pause_car_access::Allowed(known, presence, region, NetworkOn(),
+                                   LiveCurrentSession().has_value());
+#else
+  return false;
+#endif
+}
 
 namespace forza::online_photo {
 namespace {
@@ -108,6 +125,7 @@ bool WantsPauseRow(const PPCContext& ctx, uint8_t* base, uint32_t screen) {
     Readback(false);
   }
   in_photo = false;
+  drone::photo.Close();  // returning to pause also cancels a failed or delayed start
   const uint32_t type = Enabled() ? SessionType(ctx, base) : 0;
   if (!IsOnlineType(type)) {
     active = false;
@@ -128,6 +146,10 @@ bool Active() { return active.load(); }
 // Photo mode's camera screen, every frame (src/hooks/photo_focus.cpp hooks it): back in the
 // camera after the shutter (state 0), the world's camera updates go through again.
 void OnCameraScreen(uint32_t state) {
+  if (drone::photo.Open()) {
+    if (drone::Allowed()) drone::photo.CameraScreen(state);
+    else drone::photo.Close();
+  }
   if (!Active() || state != 0) return;
   std::lock_guard lock(shutter_mutex);
   if (!shutter.Held()) return;
@@ -149,10 +171,18 @@ extern "C" REX_FUNC(sub_825F3F88) {
   // (sub_827356E8, a car view) is left alone.
   const uint32_t from = uint32_t(ctx.lr);
   const bool camera = from == 0x82704878;
-  if (Active() && (camera || from == 0x827D6A6C || from == 0x827DC3A4 || from == 0x827DC3C4 ||
-                   from == 0x827DBE50))
-    in_photo = true;
-  if (!Active() || !in_photo) {
+  const bool photo = camera || from == 0x827D6A6C || from == 0x827DC3A4 ||
+                     from == 0x827DC3C4 || from == 0x827DBE50;
+  const bool online = Active();
+  if (online && photo) in_photo = true;
+  if (!online || !in_photo) {
+    // Shorten only a moving drone preview. Leave car views, offline shutter
+    // sampling and the online readback/hold path alone.
+    if (!online && photo && forza::drone::photo.Flying()) {
+      if (ctx.r5.u32 == 1) forza::drone::photo.CameraScreen(3);
+      else if (forza::drone::photo.Controls() == forza::drone::PhotoVisit::Input::Flight &&
+               ctx.r4.u32 > 1) ctx.r4.u64 = 1;
+    }
     __imp__sub_825F3F88(ctx, base);
     return;
   }

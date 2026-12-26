@@ -79,7 +79,7 @@ REXCVAR_DECLARE(bool, forza_minimap_camera);
 #include "../platform/creator_replay.h"
 #include "../platform/creator_replay_pad.h"
 #include "../platform/hud_overlay.h"
-#include "../platform/drone_camera.h"
+#include "../platform/drone_mode.h"
 #include "../platform/driving_gate.h"
 #include <chrono>
 #include <cstdio>
@@ -345,6 +345,77 @@ unsigned ReplayTestKeys() {
   return mask;
 }
 
+HeadPose FlightStep(double dt, const forza::drone::Controls& keys,
+                    const forza::replay::CameraPad& pad = {}) {
+  const float move = float(dt) * (keys.boost ? 15.f : 3.f);
+  const float turn = float(dt) * 35.f;
+  HeadPose step{};
+  step.x = move * (keys.right - keys.left + pad.sticks[0]);
+  step.z = move * (keys.forward - keys.back + pad.sticks[1]);
+  step.y = move * (keys.up - keys.down);
+  step.yaw = turn * (keys.look_left - keys.look_right - pad.sticks[2]);
+  step.pitch = turn * (keys.look_up - keys.look_down + pad.sticks[3]);
+  return step;
+}
+
+// Reject only out-of-range movement. Turning back towards the car must still
+// work at the streaming boundary.
+void DroneStep(float (&view)[16], const float (&origin)[3], HeadPose step) {
+  float next[16];
+  std::copy_n(view, 16, next);
+  forza::vr::ApplyHeadPose(next, step);
+  float eye[3];
+  forza::replay::Eye(next, eye);
+  if (forza::replay::Distance(eye, origin) <= 200.f) {
+    std::copy_n(next, 16, view);
+  } else {
+    step.x = step.y = step.z = 0;
+    forza::vr::ApplyHeadPose(view, step);
+  }
+}
+
+// This view belongs to one tile-started Photo Mode visit. Creator camera and
+// replay keep their own position, controls and launcher opt-in.
+bool DroneView(uint8_t* base, uint32_t director, bool advance, float (&view)[16]) {
+  using Clock = std::chrono::steady_clock;
+  using namespace forza::drone;
+  static thread_local uint32_t owner = 0;
+  static thread_local Clock::time_point start, previous;
+  static thread_local float saved[16], shown[16], origin[3];
+  if (advance) {
+    const auto now = Clock::now();
+    auto keys = Keyboard();
+    photo.AddTo(keys);
+    if (photo.Advance(keys.photo_swap)) {
+      owner = director;
+      previous = start = now;
+      for (int i = 0; i < 16; ++i) saved[i] = LoadFloat(base, director + kViewMatrix + 4 * i);
+      forza::replay::Eye(saved, origin);
+      std::copy_n(saved, 16, shown);
+    }
+    if (photo.Flying() && owner != director) photo.Close();
+    if (photo.Flying() && photo.Controls() == PhotoVisit::Input::Flight) {
+      const double dt = std::min(std::chrono::duration<double>(now - previous).count(), .1);
+      const HeadPose step = FlightStep(dt, keys);
+      if (!step.IsIdentity()) DroneStep(saved, origin, step);
+      // A small absolute offset on the output only, never integrated into the
+      // camera position. Keep the same view for frustum, shutter and save.
+      std::copy_n(saved, 16, shown);
+      const float seconds = std::chrono::duration<float>(now - start).count();
+      HeadPose hover{};
+      hover.x = .006f * std::sin(seconds * .7f + 1.f);
+      hover.y = .006f * std::sin(seconds * 1.3f);
+      hover.yaw = .03f * std::sin(seconds * .5f);
+      hover.pitch = .02f * std::sin(seconds * .8f + 2.f);
+      DroneStep(shown, origin, hover);
+    }
+    previous = now;
+  }
+  if (!photo.Flying() || owner != director) return false;
+  std::copy_n(shown, 16, view);
+  return true;
+}
+
 // Both director readers run on the main loop. Advance only on presentation.
 bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, float (&view)[16]) {
   using Clock = std::chrono::steady_clock;
@@ -481,14 +552,7 @@ bool PromoView(uint8_t* base, uint32_t director, bool advance, bool available, f
     camera_pad.SetMode(replaying || forza::xr::SessionRunning() ? Mode::Off :
                        active ? Mode::Detached : Mode::Ready);
     if (active) {
-      const float move = float(dt) * (keys.boost ? 15.f : 3.f);
-      const float turn = float(dt) * 35.f;
-      HeadPose step{};
-      step.x = move * (keys.right - keys.left + pad.sticks[0]);
-      step.z = move * (keys.forward - keys.back + pad.sticks[1]);
-      step.y = move * (keys.up - keys.down);
-      step.yaw = turn * (keys.look_left - keys.look_right - pad.sticks[2]);
-      step.pitch = turn * (keys.look_up - keys.look_down + pad.sticks[3]);
+      HeadPose step = FlightStep(dt, keys, pad);
       const bool orbit = replay.active && (keys.orbit || pad.sticks[2] || pad.sticks[3]) && (step.yaw || step.pitch);
       if (orbit) {
         constexpr float radians = 0.01745329252f;
@@ -519,10 +583,24 @@ class PosedView {
     const bool xr = forza::xr::CockpitActive();
     const bool view_hook = std::strcmp(hook, "view") == 0;
     const bool trace = view_hook && forza::xr::Tracing();
+    using forza::drone::photo;
+    if (photo.Open()) {
+      using forza::telemetry::Drive;
+      const auto drive = forza::telemetry::Player().State();
+      if (xr || REXCVAR_GET(vr_head_pose_test) || !forza::drone::Allowed() ||
+          drive == Drive::kDriving || drive == Drive::kStopped || drive == Drive::kLoading ||
+          drive == Drive::kRewind) photo.Close();
+    }
+    const bool drone = photo.Open();
+    if (drone) forza::drone::Pad().SetMode(forza::drone::Mode::Off);
     const bool enabled = forza::replay::CameraEnabled();
-    if (enabled || forza::drone::Pad().Enabled()) {
+    // A direct switch from replay bypasses PromoView's paused frame.
+    if (drone && enabled && view_hook) forza::ReplayHud(false, false, 0, 0, -1);
+    if (drone || enabled || forza::drone::Pad().Enabled()) {
       float view[16];
-      if (PromoView(base, director, view_hook, enabled && !xr && !REXCVAR_GET(vr_head_pose_test), view)) {
+      if (drone ? Valid(director) && director == FirstViewDirector(base) &&
+                      DroneView(base, director, view_hook, view)
+                : PromoView(base, director, view_hook, enabled && !xr && !REXCVAR_GET(vr_head_pose_test), view)) {
         matrix_ = forza::GuestPtr(base, director + kViewMatrix);
         std::memcpy(original_, matrix_, sizeof(original_));
         for (int i = 0; i < 16; ++i) PutFloat(posed_ + 4 * i, view[i]);
@@ -742,7 +820,8 @@ extern "C" REX_FUNC(sub_825A9D20) {
 // View 0's frustum for the game-side visibility.
 extern "C" REX_FUNC(__imp__sub_829A4860);
 extern "C" REX_FUNC(sub_829A4860) {
-  const bool posing = forza::replay::CameraEnabled() || REXCVAR_GET(vr_head_pose_test) || forza::xr::CockpitActive();
+  const bool posing = forza::drone::photo.Open() || forza::replay::CameraEnabled() ||
+                      REXCVAR_GET(vr_head_pose_test) || forza::xr::CockpitActive();
   PosedView posed(base, posing ? FirstViewDirector(base) : 0, "frustum");
   __imp__sub_829A4860(ctx, base);
 }

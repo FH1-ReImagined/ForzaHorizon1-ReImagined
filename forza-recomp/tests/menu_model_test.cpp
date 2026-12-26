@@ -5,6 +5,7 @@
 #include "../src/platform/native_live_competition.h"
 #include "../src/platform/native_pause_pages.h"
 #include "../src/platform/native_pause_layout.h"
+#include "../src/platform/drone_mode.h"
 
 #include <cassert>
 #include <cstdio>
@@ -387,6 +388,9 @@ void NativeFriendsDirectory() {
 
 void DefaultPausePages() {
   PauseCapabilities all{true,true,true,true,true,true,true,true,true,true,true,true,false,true};
+  assert(all.my_profile && all.car_tuning && all.leave_session && all.session_more);
+  assert(!all.end_free_roam && all.change_car && !all.drone_available && !all.drone_active);
+  all.drone_available = true;
   all.club_installed = all.rally_installed = all.car_packs = true;
   for (const auto& binding : kNativePauseBindings)
     all.native[binding.action]={true,true,std::string(binding.id)};
@@ -512,6 +516,7 @@ void DefaultPausePages() {
     AssertReachable(menu, page);
   }
   auto replay = all;
+  replay.drone_available = false;
   replay.instant_replay = true;
   replay.live_competition = true;
   const auto replay_pages = MakePausePages(replay);
@@ -529,6 +534,21 @@ void DefaultPausePages() {
   assert(replay_action == "instant_replay");
   used_actions.insert(*replay_action);
   assert(replay_menu.SelectPage("settings"));
+
+  // With both expansions and every shortcut, Message Center remains on Festival.
+  replay.drone_available = true;
+  const auto combined = MakePausePages(replay);
+  assert(forza::native_pause_layout::Supports(combined));
+  const auto& home = PageById(combined, "home");
+  assert(home.tiles.size() == forza::native_pause_layout::kTileCapacity);
+  assert(home.tiles[3].id == "photo_mode" && home.tiles[4].id == "drone_mode");
+  assert(home.tiles[5].id == "instant_replay" && home.tiles[6].id == "forza_live");
+  Controller combined_menu;
+  combined_menu.SetPages(combined);
+  AssertReachable(combined_menu, home);
+  assert(combined_menu.FocusTile("drone_mode") && combined_menu.Activate() == "drone_mode");
+  assert(combined_menu.SelectPage("horizon"));
+  assert(combined_menu.FocusTile("message_center") && combined_menu.Activate() == "message_center");
   assert(used_actions == binding_ids);
   menu.SelectPage("cars");
   assert(!menu.FocusTile("current_car"));
@@ -792,6 +812,28 @@ void HomeExpansionOwnership() {
   }
 }
 
+void DronePhotoVisit() {
+  using forza::drone::PhotoVisit;
+  using Input = PhotoVisit::Input;
+  PhotoVisit visit;
+  visit.Request();
+  assert(visit.Controls() == Input::None && !visit.Advance(false));
+  visit.Close();  // failed dispatch or pause rebuilt before the camera appeared
+  visit.CameraScreen(0);
+  assert(!visit.Open() && !visit.Advance(true));
+  visit.Request();
+  visit.CameraScreen(0);
+  assert(visit.Controls() == Input::Flight && visit.Advance(false));
+  visit.CameraScreen(1);  // effects and shutter screens own all controls
+  assert(visit.Controls() == Input::None && !visit.Advance(true));
+  visit.CameraScreen(0);
+  assert(!visit.Advance(true) && visit.Flying());  // held through the transition
+  visit.Advance(false);
+  assert(!visit.Advance(true) && visit.Controls() == Input::Toggle);
+  visit.Close();
+  assert(visit.Controls() == Input::None && !visit.Open());
+}
+
 void HomeUtilityRibbon() {
   PauseCapabilities caps;
   caps.world_map = true;
@@ -845,6 +887,14 @@ void HomeUtilityRibbon() {
   caps.photo_mode = caps.my_profile = true;
   const auto disabled = MakePausePages(caps);
   assert(HasAction(disabled, "photo_mode", false) && !HasAction(disabled, "photo_mode", true));
+  caps.drone_available = true;
+  assert(!HasAction(MakePausePages(caps), "drone_mode", true));
+  SetHomeRow(caps, 11, RowState::Enabled, "Photo");
+  caps.in_session = true;
+  assert(!HasAction(MakePausePages(caps), "drone_mode", true));
+  caps.in_session = false;
+  caps.photo_mode = false;
+  assert(!HasAction(MakePausePages(caps), "drone_mode", true));
   const auto& career = PageById(disabled, "horizon");
   assert(career.tiles.front().id=="driver_stats");
 }
@@ -1177,9 +1227,19 @@ void LiveCompetitionBrowser() {
   for (auto id : {5,6,19}) caps.native[id]={true,true,"Installed"};
   auto pages=MakePausePages(caps);
   auto home=[&]() -> const Page& { return PageById(pages,"home"); };
+  assert(home().tiles.size()==6 && !HasAction(pages,"drone_mode",true));
+  caps.drone_available=true;
+  caps.drone_active=true;
+  pages=MakePausePages(caps);
+  assert(CheckHomeTile(home(),5,"drone_mode",true).label=="EXIT DRONE");
+  caps.drone_active=false;
+  pages=MakePausePages(caps);
+  assert(CheckHomeTile(home(),5,"drone_mode",true).label=="DRONE MODE");
+  assert(FindPauseAction("drone_mode")==PauseAction::DroneMode);
   Controller controller;
   controller.SetPages(pages);
-  assert(home().tiles.size()==6 && forza::native_pause_layout::Supports(pages));
+  assert(home().tiles.size()==7 && forza::native_pause_layout::Supports(pages));
+  AssertReachable(controller,home());
   controller.FocusTile("world_map");
   assert(controller.Move(Direction::Down));
   while (controller.focused_tile_id()!="forza_live") assert(controller.Move(Direction::Right));
@@ -1267,6 +1327,7 @@ int main() {
   OfflinePlaylistIsDisabled();
   PlaylistEntryCombinations();
   LiveCompetitionBrowser();
+  DronePhotoVisit();
   CarPackBrowser();
   DiscHomeOrder();
   TabAvailability();

@@ -14,7 +14,7 @@ inline constexpr double kPauseCanvasWidth = 1280;
 inline constexpr double kPauseCanvasHeight = 720;
 
 enum class PauseAction {
-  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, InstantReplay, DriverStats,
+  WorldMap, ChangeCar, CarPacks, FestivalProgress, PhotoMode, InstantReplay, DroneMode, DriverStats,
   Garage, Autoshow, TuneCar, Difficulty, Graphics, Audio, Controls, Hud, Video,
   Friends, Chat, FreeRoam, CreateGame, FriendRequests, ConnectionGuide, SocialRoot,
   SessionPage, InviteFriends, LeaveSession, SessionNext, Disconnect, Reconnect, HorizonSolo,
@@ -32,6 +32,7 @@ inline constexpr std::array kPauseActions{
     PauseActionBinding{"change_car", PauseAction::ChangeCar},
     PauseActionBinding{"festival_progress", PauseAction::FestivalProgress},
     PauseActionBinding{"photo_mode", PauseAction::PhotoMode},
+    PauseActionBinding{"drone_mode", PauseAction::DroneMode},
     PauseActionBinding{"instant_replay", PauseAction::InstantReplay},
     PauseActionBinding{"driver_stats", PauseAction::DriverStats},
     PauseActionBinding{"garage", PauseAction::Garage},
@@ -171,6 +172,12 @@ struct PauseCapabilities {
   bool car_packs = false;
   bool live_competition = false;
   bool instant_replay = false;
+  bool drone_available = false;
+  bool drone_active = false;
+
+  bool CanUseDrone() const {
+    return drone_available && !in_session && photo_mode && (!native[11].present || native[11].enabled);
+  }
 
   bool NativeEnabled(uint32_t action) const {
     return native[action].enabled && !(action == 7 && disconnected_by_player);
@@ -223,6 +230,10 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
   auto rally = caps.rally_installed ? PublishedTile(caps, 6, "horizon_rally") : std::nullopt;
   auto message = PublishedTile(caps, 5, "message_center");
   auto photo = StockShortcut(caps, 11, "photo_mode", "PHOTO MODE", caps.photo_mode);
+  const bool drone = caps.CanUseDrone();
+  // Home has seven native donors. With both expansions and all five shortcuts,
+  // Message Center is already available on Festival. Keep every action reachable.
+  if (club && rally && drone && caps.instant_replay && caps.live_competition) message.reset();
   const double height = message || photo || caps.instant_replay || caps.live_competition ? 310 : 398;
 
   map.bounds = {64, 166, 560, height};
@@ -252,14 +263,17 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
     photo->bounds = message ? Rect{640, 492, 576, 72} : Rect{64, 492, 1152, 72};
     tiles.push_back(std::move(*photo));
   }
+  if (drone) {
+    tiles.push_back({"drone_mode", caps.drone_active ? "EXIT DRONE" : "DRONE MODE", {}, "drone_mode"});
+  }
   if (caps.instant_replay) {
     tiles.push_back({"instant_replay", "INSTANT REPLAY", {}, "instant_replay"});
   }
   if (caps.live_competition) {
     tiles.push_back({"forza_live","FORZA LIVE",{},"forza_live"});
   }
-  if (caps.instant_replay || caps.live_competition) {
-    const int count = int(caps.instant_replay) + int(caps.live_competition) +
+  if (drone || caps.instant_replay || caps.live_competition) {
+    const int count = int(drone) + int(caps.instant_replay) + int(caps.live_competition) +
                       int(message.has_value()) + int(photo.has_value());
     const double width = (1152. - 16.*(count-1)) / count;
     for (int i=0; i<count; ++i)

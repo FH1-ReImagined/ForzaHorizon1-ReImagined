@@ -10,7 +10,7 @@ namespace forza::drone {
 struct Controls {
   bool toggle{}, forward{}, back{}, left{}, right{}, up{}, down{}, boost{};
   bool look_left{}, look_right{}, look_up{}, look_down{}, orbit{};
-  bool replay{}, pause{}, earlier{}, later{}, jump{}, hud{};
+  bool replay{}, pause{}, earlier{}, later{}, jump{}, hud{}, photo_swap{};
 };
 Controls Keyboard();
 
@@ -68,17 +68,16 @@ class CameraPad {
         blocked_.store(false, std::memory_order_relaxed);
     }
     const bool toggle = (buttons & kBothSticks) == kBothSticks;
-    uint64_t sample = toggle ? kBothSticks : 0;
     if (toggle) buttons &= ~kBothSticks;
-    if (mode == Mode::Detached || toggle) {
-      constexpr uint16_t movement = 0x430f;  // D-pad, shoulders and X
-      sample |= buttons & movement;
-      sample |= uint64_t(uint16_t(sticks[2])) << 16;
-      sample |= uint64_t(uint16_t(sticks[3])) << 32;
-      buttons &= ~movement;
-      sticks[2] = sticks[3] = 0;
-    }
-    sample_.store(sample, std::memory_order_relaxed);
+    Store(buttons, sticks, toggle ? kBothSticks : 0, mode == Mode::Detached || toggle);
+  }
+
+  // A separate Photo Mode sample owns RS alone. Stock photo controls return
+  // when the player switches back to the normal camera.
+  void RoutePhoto(uint16_t& buttons, int16_t (&sticks)[4], bool flying) {
+    const uint16_t toggle = buttons & kRightStick;
+    buttons &= ~kRightStick;
+    Store(buttons, sticks, toggle, flying);
   }
 
   void AddTo(Controls& keys) const {
@@ -87,6 +86,7 @@ class CameraPad {
     const auto y = std::bit_cast<int16_t>(uint16_t(sample >> 32));
     constexpr int deadzone = 11468;  // 35% of stick travel
     keys.toggle |= (sample & kBothSticks) == kBothSticks;
+    keys.photo_swap |= (sample & kBothSticks) == kRightStick;
     keys.forward |= (sample & 1) != 0;
     keys.back |= (sample & 2) != 0;
     keys.left |= (sample & 4) != 0;
@@ -101,7 +101,19 @@ class CameraPad {
   }
 
  private:
-  static constexpr uint16_t kBothSticks = 0xc0;
+  void Store(uint16_t& buttons, int16_t (&sticks)[4], uint64_t sample, bool movement_active) {
+    if (movement_active) {
+      constexpr uint16_t movement = 0x430f;  // D-pad, shoulders and X
+      sample |= buttons & movement;
+      sample |= uint64_t(uint16_t(sticks[2])) << 16;
+      sample |= uint64_t(uint16_t(sticks[3])) << 32;
+      buttons &= ~movement;
+      sticks[2] = sticks[3] = 0;
+    }
+    sample_.store(sample, std::memory_order_relaxed);
+  }
+
+  static constexpr uint16_t kBothSticks = 0xc0, kRightStick = 0x80;
   std::atomic<Mode> mode_{Mode::Off};
   std::atomic<bool> blocked_{false};
   // Only the button mask and right stick cross threads. A full 12-byte pad

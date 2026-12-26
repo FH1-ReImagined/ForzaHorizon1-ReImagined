@@ -137,12 +137,14 @@ int main() {
   assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause);
   press(Key::kDivide);
   press(Key::kMultiply);
-  assert(editor.CameraKeys().toggle && editor.CameraKeys().pause);
+  press(Key::kT);
+  assert(editor.CameraKeys().toggle && editor.CameraKeys().pause && editor.CameraKeys().photo_swap);
   editor.Enable(false);  // Losing focus releases all camera keys.
-  assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause);
+  assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause && !editor.CameraKeys().photo_swap);
   editor.Enable(true);
   press(Key::kI);
-  assert(!editor.CameraKeys().forward);
+  press(Key::kT);
+  assert(!editor.CameraKeys().forward && !editor.CameraKeys().photo_swap);
   for (auto key : {Key::kF8, Key::kF9, Key::kA, Key::kBack, Key::kEscape, Key::kLeft}) {
     rex::ui::KeyEvent event(nullptr, key, 1, false, false, false, false, false);
     editor.OnKeyDown(event);

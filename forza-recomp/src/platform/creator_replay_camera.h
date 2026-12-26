@@ -12,6 +12,18 @@ inline void Track(float (&view)[16], const float (&previous)[3], const float* ta
       view[12 + col] -= (target[axis] - previous[axis]) * view[axis * 4 + col];
 }
 
+// The camera's world position from the row-vector world-to-camera matrix.
+inline void Eye(const float (&view)[16], float eye[3]) {
+  for (int j = 0; j < 3; ++j)
+    eye[j] = -(view[12] * view[j * 4 + 0] + view[13] * view[j * 4 + 1] +
+               view[14] * view[j * 4 + 2]);
+}
+
+inline float Distance(const float* a, const float* b) {
+  const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+  return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 inline void Orbit(float (&view)[16], const float* target, float yaw, float pitch) {
   float offset[3];
   for (int axis = 0; axis < 3; ++axis) {
