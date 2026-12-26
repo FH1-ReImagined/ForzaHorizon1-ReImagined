@@ -137,7 +137,14 @@ _SIGNATURES = (
 @lru_cache(maxsize=1)
 def load():
     bundled = LIBRARY_DIR / LIBRARY_NAME
-    path = str(bundled) if getattr(sys, "frozen", False) or bundled.is_file() else LIBRARY_NAME
+    if bundled.is_file():
+        path = str(bundled)
+    elif getattr(sys, "frozen", False):
+        # PyInstaller redirects even an absolute missing path to a same-named
+        # library in _internal. Only use the runtime staged in _sdl3.
+        raise RuntimeError(f"Missing bundled SDL3 at {bundled}")
+    else:
+        path = LIBRARY_NAME
     try:
         s = C.CDLL(path)
         for name, result, *arguments in _SIGNATURES:

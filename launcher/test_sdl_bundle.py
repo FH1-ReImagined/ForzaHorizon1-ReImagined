@@ -4,6 +4,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -23,6 +24,22 @@ class BundleTests(unittest.TestCase):
         self.native = self.folder / sdl3.LIBRARY_NAME
         self.native.write_bytes(b"")
         (self.folder / "LICENSE.txt").write_text("test", encoding="utf-8")
+
+    def try_missing_library(self, frozen):
+        self.native.unlink()
+        self.enterContext(patch.object(sys, "frozen", frozen, create=True))
+        self.enterContext(patch.object(sdl3, "LIBRARY_DIR", self.folder))
+        load = self.enterContext(patch.object(sdl3.C, "CDLL", side_effect=OSError))
+        sdl3.load.cache_clear()
+        with self.assertRaises(RuntimeError):
+            sdl3.load()
+        return load
+
+    def test_missing_frozen_library_never_reaches_pyinstaller_loader(self):
+        self.try_missing_library(frozen=True).assert_not_called()
+
+    def test_source_run_without_staged_library_tries_system_name(self):
+        self.try_missing_library(frozen=False).assert_called_once_with(sdl3.LIBRARY_NAME)
 
     def test_library_and_license_only(self):
         self.assertEqual(smoke.bundle_problems(self.folder, self.native), [])
