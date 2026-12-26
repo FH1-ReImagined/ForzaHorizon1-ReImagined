@@ -1,9 +1,12 @@
 """Local Gameplay modes and safe profile management, using synthetic files only."""
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from forza_launcher import builder, config, datafolder, drivatar, game, paths, saves
 
