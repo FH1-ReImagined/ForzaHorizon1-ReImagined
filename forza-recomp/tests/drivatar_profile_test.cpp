@@ -103,8 +103,47 @@ int main() {
   }
   d::Initialize(second);
   Check(!d::Playing() && !d::Playback(1), "missing file after ready profile");
+
+  // An empty metric may coexist with a ready class. Both demand endpoints are valid.
+  std::ofstream(b) << "FH1Drivatar2 1 12 0.75 12 14\nFH1Drivatar2 6 0 0 1 1\n";
+  d::Initialize(second);
+  const auto* limits = d::Playback(1);
+  Check(limits && limits->braking.mean == .75f && limits->cornering.mean == 14.f &&
+        !d::Playback(6), "inclusive demand bounds and empty metric");
+
+  // Keep learning beyond the count cap, then read the writer's rounded floats back.
+  drivatar_profile = "learn";
+  d::Initialize(second);
+  for (uint32_t i = 0; i < 2 * d::kMaxSamples; ++i)
+    Pair(1000 + i * 400, slow, (i % 2) ? 10.f : 20.f);
+  d::Save();
+  drivatar_profile = "drive";
+  d::Initialize(second);
+  const auto* averaged = d::Playback(1);
+  Check(averaged && averaged->braking.samples == d::kMaxSamples &&
+        averaged->cornering.samples == d::kMaxSamples, "capped averages reload");
+
+  d::Metric observed;
+  observed.Add(.75f);
+  observed.Add(14.f);
+  Check(observed.samples == 2 && observed.mean == 7.375f, "learn both demand endpoints");
+
+  // A single impossible observation in a second class invalidates the whole file.
+  for (float invalid : {0.f, std::nextafter(.75f, 0.f), std::nextafter(14.f, 15.f)}) {
+    observed.Add(invalid);
+    Check(observed.samples == 2 && observed.mean == 7.375f, "skip impossible observations");
+    std::ofstream output(b);
+    output.imbue(std::locale::classic());
+    output << std::setprecision(std::numeric_limits<float>::max_digits10)
+           << "FH1Drivatar2 1 12 9 12 4\nFH1Drivatar2 6 1 " << invalid << " 0 0\n";
+    output.close();
+    d::Initialize(second);
+    Check(!d::Playing() && !d::Playback(1), "impossible mean in another class");
+  }
   for (const char* text : {"", "FH1Drivatar1 12 9 12 4", "FH1Drivatar1 1 12 9 12 4",
                            "FH1Drivatar2 1 12 1 13", "FH1Drivatar2 0 12 9 12 4",
+                           "FH1Drivatar2 1 12 0 12 0", "FH1Drivatar2 1 12 9 12 0",
+                           "FH1Drivatar2 1 12 9 12 4\nFH1Drivatar2 6 0 1 1 1",
                            "FH1Drivatar2 1 11 9 12 4", "FH1Drivatar2 1 12.5 12.9",
                            "FH1Drivatar2 1 -4294967284 3 12 6", "FH1Drivatar2 1 12 9 12 4 extra",
                            "FH1Drivatar2 1 12 9 12.5", "FH1Drivatar2 10 12 9 12 4",
