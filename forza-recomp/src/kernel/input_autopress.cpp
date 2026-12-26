@@ -483,12 +483,18 @@ bool Drive(uint8_t* base, int16_t& steer, uint8_t& brake, uint8_t& throttle, uin
 }
 
 extern "C" REX_FUNC(__imp__XamInputGetState) {
+  static const auto lock_counter = reinterpret_cast<forza::input_stall::LockCounter>(
+      forza::SdkSymbol("ForzaInputGetStateLockNs"));
   forza::input_stall::Call<> timing([](const forza::input_stall::Sample& s) {
-    REXLOG_WARN("FORZA_INPUT: XamInputGetState {} us (SDK {} us, host {} us, "
-                "slots 0-3 [{} {} {} {}] us, direct {} us)",
-                s.total_us, s.sdk_us, s.host_us, s.reads_us[0], s.reads_us[1],
-                s.reads_us[2], s.reads_us[3], s.reads_us[forza::input_stall::kDirect]);
-  });
+    REXLOG_WARN("FORZA_INPUT: XamInputGetState {} us ({} {}, SDK state reads {} us, other {} us, "
+                "slots 0-3 [{} {} {} {}] us, direct {} us, GetState lock slots 0-3 "
+                "[{} {} {} {}] us, direct {} us)",
+                s.total_us, s.calls, s.calls == 1 ? "call" : "calls in this main frame so far",
+                s.state_us, s.other_us, s.reads_us[0], s.reads_us[1],
+                s.reads_us[2], s.reads_us[3], s.reads_us[forza::input_stall::kDirect],
+                s.lock_us[0], s.lock_us[1], s.lock_us[2], s.lock_us[3],
+                s.lock_us[forza::input_stall::kDirect]);
+  }, lock_counter);
   static GuestFunc sdk = Sdk("__imp__XamInputGetState");
   InitScripting();
   forza::wheel::UpdateDriving();  // the wheel's forces fade while the player is not driving (#256)

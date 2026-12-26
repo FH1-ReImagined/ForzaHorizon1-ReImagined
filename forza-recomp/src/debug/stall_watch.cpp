@@ -33,6 +33,8 @@
 
 #include "stall_watch.h"
 
+#include "../kernel/input_stall.h"
+
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xthread.h>
@@ -225,6 +227,7 @@ void OnHudWorker() {
 }
 
 void OnMainFrame() {
+  forza::input_stall::Call<>::OnMainFrame();
   if (!g_main_thread.load(std::memory_order_relaxed)) g_main_thread = CurrentGuestThread();
   g_main_frames.fetch_add(1, std::memory_order_relaxed);
   static const bool test = [] {
