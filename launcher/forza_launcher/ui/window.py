@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, datafolder, errors, game,
-               paths, dlss, online_features, shader_share, vcruntime)
+               paths, dlss, online_features, shader_prebuild, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -1125,6 +1125,13 @@ class MainWindow(QMainWindow):
         self.play.set_shader_warmup(None)
         plan = self.session_plan
         self.play.clear_message()
+        if plan is not None:
+            self.cfg.last_vulkan_play = None
+            if code == 0 and not stopped:
+                try:
+                    self.cfg.last_vulkan_play = shader_prebuild.vulkan_play(plan)
+                except Exception as e:
+                    paths.log_error("read the Vulkan device used by Play", e)
         import_error = ""
         try:
             _, import_error = self._import_ingame_graphics()
