@@ -28,13 +28,14 @@ SETTING_KEYS = (
     "forza_native_pause",
 )
 MAX_ISSUE_URL = 7500
-# What to attach (#609): forza.log holds this session only; the launcher keeps the one before.
-LOG_FILES_NOTE = ("Attach `forza.log` from **Play > Open log folder**: it holds this session only. "
-                  "`forza.previous.log` is the session before it (attach it too if the problem "
-                  "started there); `forza.1.log` is the start of a session that reached 50 MB.")
+# A kept log can contain two sessions. Its previous session was never moved to forza.previous.log.
+LOG_FILES_NOTE = "Attach this session's part of `forza.log` from **Play > Open log folder**."
+ROLLED_LOG_NOTE = ("Attach this session's part of `forza.1.log` from **Play > Open log folder**. "
+                   "Include `forza.log` if it contains later output.")
+PREVIOUS_LOG_NOTE = " If the problem started in the previous session, include `forza.previous.log` if available."
 
 
-# Added under LOG_FILES_NOTE for a log the launcher could not move aside (game.session_start, #1191).
+# Added for a log the launcher could not move aside (game.session_start, #1191).
 KEPT_LOG_NOTE = ("`{name}` also holds the session before (the launcher could not move it aside); "
                  "this session starts at byte {start} of it.")
 
@@ -239,8 +240,12 @@ def collect(plan, code, context):
     # A log the launcher could not move aside (#1191) also holds the session before, first: say where this one
     # starts, so whoever opens the attached file does not read the old session's end as this crash.
     kept_note = "".join(KEPT_LOG_NOTE.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
+    # A new forza.log can still be empty after a roll. The startup read starts at this session's offset.
+    files_note = ROLLED_LOG_NOTE if roll is not None and startup else LOG_FILES_NOTE
+    if not kept_note:
+        files_note += PREVIOUS_LOG_NOTE
     # Without output from this session, forza.log may still belong to the previous run.
-    full_log = f"\n## Full log\n{LOG_FILES_NOTE}\n{kept_note}" if tail or startup else ""
+    full_log = f"\n## Full log\n{files_note}\n{kept_note}" if tail or startup else ""
     heap_failure = game.heap_failure_summary(tail)
     diagnosis = f"## Internal heap allocation failure\n{heap_failure}\n\n" if heap_failure else ""
     short_read = dlccheck.short_read_summary(tail)

@@ -250,6 +250,8 @@ class KeptLogReaderTests(Fixture):
         self.assertNotIn("old session line", body)
         full_log = f"## Full log\n{crash_report.LOG_FILES_NOTE}\n" + kept_note("forza.log", self.offset)
         self.assertTrue(body.endswith(full_log), body[-600:])
+        self.assertNotIn("holds this session only", body)
+        self.assertNotIn("forza.previous.log", body)
 
     def test_a_kept_log_that_rolled_is_read_from_the_offset_in_the_roll(self):
         # The game renames the full forza.log to forza.1.log (the same file) and starts a new forza.log.
@@ -270,6 +272,7 @@ class KeptLogReaderTests(Fixture):
         self.assertNotIn("old session line", report.body)
         self.assertTrue(report.body.endswith(kept_note("forza.1.log", self.offset)), report.body[-600:])
         self.assertNotIn("`forza.log` also holds", report.body)
+        self.assertNotIn("forza.previous.log", report.body)
 
     def test_an_older_sessions_roll_beside_a_kept_log_is_not_read(self):
         # The old session's forza.1.log stays when forza.log cannot be moved; this session did not roll.
@@ -385,7 +388,8 @@ class MovedLogUnchangedTests(Fixture):
             before = (game._log_tail(self.plan), game._log_tail(self.plan, 12), game.crash_reason(self.plan, 134),
                       game.closed_cleanly(self.plan), self.report().title, self.body())
         self.assertEqual(now, before)
-        self.assertTrue(self.report().body.endswith(f"\n\n## Full log\n{crash_report.LOG_FILES_NOTE}\n"))
+        files = crash_report.LOG_FILES_NOTE + crash_report.PREVIOUS_LOG_NOTE
+        self.assertTrue(self.report().body.endswith(f"\n\n## Full log\n{files}\n"))
         return now
 
     def test_a_short_session(self):
@@ -406,7 +410,16 @@ class MovedLogUnchangedTests(Fixture):
         with self.as_on_main():
             self.assertEqual(self.body(), body)
         self.assertIn("- GPU (in use): AMD Radeon RX 6600\n", body)
-        self.assertTrue(self.report().body.endswith(f"\n\n## Full log\n{crash_report.LOG_FILES_NOTE}\n"))
+        self.assertIn("Attach this session's part of `forza.1.log`", body)
+        self.assertIn("Include `forza.log` if it contains later output", body)
+
+    def test_only_the_roll_has_output(self):
+        self.moved([OLD_ERROR], [])
+        self.roll.write_bytes(text([NEW_FAULT]).encode())
+        report = self.report()
+        self.assertIn("0x0AF048B8", report.title)
+        self.assertIn("Attach this session's part of `forza.1.log`", report.body)
+        self.assertNotIn(crash_report.LOG_FILES_NOTE, report.body)
 
     def test_the_warmup_monitor_on_a_new_log(self):
         self.moved([OLD_ERROR], [])

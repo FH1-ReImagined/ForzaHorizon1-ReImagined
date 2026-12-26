@@ -701,7 +701,9 @@ file to `forza.1.log`; once nothing else has it open that works, and the point c
 `forza.log` in place instead; the session's earlier lines are then lost, and the file is read
 from its start. A file that became smaller, another file, or one whose bytes before that point
 changed is read from its start. When a kept part is skipped, the report's "Full log" part also
-says which file still holds the session before and at which byte this one starts. If startup fails before writing a
+says which file still holds the session before and at which byte this one starts. Share only this
+session's part of that file. If the report found this session's output in `forza.1.log`, attach that
+file and include `forza.log` if it has later output. If startup fails before writing a
 new log, the previous run's log is excluded from both crash classification and the report. The report
 lists files to attach only when it found output from this session. If the game stops with an internal
 fatal error (exit code 77), Play and the report can identify the stop even when logging is off.
