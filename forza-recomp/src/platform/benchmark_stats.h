@@ -15,8 +15,12 @@ struct MeasuredFrames {
   std::vector<double> intervals;
   bool started = false, stalled = false;
 
+  bool TimedOut(int64_t gap_ns) const {
+    return stalled || double(gap_ns) / 1e9 >= kNoFrameSeconds;
+  }
+
   void OnSwap(int64_t gap_ns) {
-    if (double(gap_ns) / 1e9 >= kNoFrameSeconds) stalled = true;
+    stalled = TimedOut(gap_ns);
     if (started) intervals.push_back(double(gap_ns) / 1e6);
     started = true;
   }

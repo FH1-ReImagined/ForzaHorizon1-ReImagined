@@ -26,6 +26,17 @@ int main() {
   slow.OnSwap(2 * second);
   assert(slow.stalled && Summarize(slow.intervals).worst_ms == 60000);
 
+  // The final race tick can cross the no-frame deadline after FlowTick
+  // checked it. The open gap counts for the timeout, not the statistics.
+  MeasuredFrames closing;
+  closing.OnSwap(0);
+  closing.OnSwap(20'000'000);
+  closing.OnSwap(40'000'000);
+  assert(!closing.TimedOut(60 * second - 1));
+  assert(closing.TimedOut(60 * second));
+  assert(closing.TimedOut(60 * second + 1));
+  assert(closing.intervals == std::vector<double>({20, 40}));
+  assert(slow.TimedOut(0));
   auto empty = Summarize({});
   assert(empty.frames == 0 && empty.fps == 0);
   auto sixty = Summarize(std::vector<double>(600, 1000.0 / 60));
