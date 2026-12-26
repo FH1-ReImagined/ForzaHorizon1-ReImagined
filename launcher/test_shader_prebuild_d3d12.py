@@ -395,6 +395,31 @@ class StaleTests(Base):
         self.assertEqual(SP.read_stamp(self.plan, "d3d12")["d3dscache"], [])
         self.assertEqual(SP.status(self.plan)[0], "done")
 
+    def test_overlapping_prebuilds_publish_complete_stamps(self):
+        vk = plan_in(self.tmp, "--gpu_backend=vulkan")
+        replace = os.replace
+        for backend, write in (("vulkan", lambda n: SP.write_stamp(vk, {"pipelines": n}, {})),
+                               ("d3d12", lambda n: self.stamp(self.plan, pipelines=n))):
+            with self.subTest(backend=backend):
+                # A second launcher finishes between the first writer's close and replace.
+                def overlap(src, dst):
+                    with mock.patch("os.replace", replace):
+                        write(1234)
+                    self.assertEqual(SP.read_stamp(self.plan, backend)["pipelines"], 1234)
+                    replace(src, dst)
+
+                with mock.patch("os.replace", overlap):
+                    write(2)
+                self.assertEqual(SP.read_stamp(self.plan, backend)["pipelines"], 2)
+
+    def test_failed_stamp_replace_keeps_previous_stamp_and_cleans_up(self):
+        folder = SP.prebuild_dir(self.plan)
+        before = set(folder.iterdir())
+        with mock.patch("os.replace", side_effect=OSError("full")), self.assertRaises(OSError):
+            self.stamp(self.plan, pipelines=1)
+        self.assertEqual(SP.read_stamp(self.plan, "d3d12")["pipelines"], 456)
+        self.assertEqual(set(folder.iterdir()), before)
+
     def test_nvidia_switch_back_ignores_inactive_split_settings(self):
         (self.lists / SP.LIST_NAME).write_bytes(b"{}")
         native = "resolution_scale = 2\n"

@@ -1031,6 +1031,12 @@ def _log_tail(log_file, max_bytes=256 * 1024, start=0):
     return lines[starts[-1]:] if starts else lines
 
 
+def _save_stamp(plan, backend, stamp):
+    # Two launchers can finish prebuilding for the same cache. Give each writer its own temporary file.
+    from .config import _atomic_write
+    _atomic_write(prebuild_dir(plan) / STAMP_NAMES[backend], json.dumps(stamp, indent=1, sort_keys=True))
+
+
 def write_stamp(plan, result: dict, files: dict):
     pack_on = shader_pack_on(plan)
     stamp = dict(identity(plan), driver=driver_files(plan) if _cache_on(plan, DRIVER_SETTING) else [],
@@ -1057,11 +1063,7 @@ def write_stamp(plan, result: dict, files: dict):
                     populated.append(name)
         stamp["driver_device"] = {"prefix": prefix, "request": _vulkan_request(plan), "uuids": uuids,
                                   "populated": populated}
-    d = prebuild_dir(plan)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / (STAMP_NAME + ".new")
-    tmp.write_text(json.dumps(stamp, indent=1, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, d / STAMP_NAME)
+    _save_stamp(plan, "vulkan", stamp)
 
 
 def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
@@ -1074,11 +1076,7 @@ def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
     stamp = dict(d3d12_identity(plan, path, vendor), pipelines=result.get("pipelines", 0),
                  added=seeded.get("added", 0), seconds=round(result.get("seconds", 0), 1),
                  time=int(time.time()), d3dscache=caches)
-    d = prebuild_dir(plan)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / (STAMP_NAMES["d3d12"] + ".new")
-    tmp.write_text(json.dumps(stamp, indent=1, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, d / STAMP_NAMES["d3d12"])
+    _save_stamp(plan, "d3d12", stamp)
 
 
 def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print) -> dict:
