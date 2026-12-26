@@ -196,8 +196,8 @@ def ok_ptr(p):
     return 0x100000 <= p < 0x80000000 and not p & 3
 
 
-def clock_address(g):
-    """The time of day (float seconds after midnight) in free roam and races, or None.
+def clock_reading(g):
+    """The clock address and seconds after midnight in free roam and races, or None.
 
     TU4: the world is *(*(*0x833CAAE4 + 4) + 4) (the car list's owner, tools/carlog.py); its
     time-of-day object is *(world + 232), which points back at the world in its first word;
@@ -214,9 +214,14 @@ def clock_address(g):
             return None
         addr = tod + 10488
         value = g.f32(addr)
-        return addr if 0.0 <= value <= 86400.0 else None
+        return (addr, value) if 0.0 <= value <= 86400.0 else None
     except (OSError, struct.error):
         return None
+
+
+def clock_address(g):
+    reading = clock_reading(g)
+    return reading[0] if reading is not None else None
 
 
 def cars(g, kind):
@@ -307,6 +312,22 @@ class ClockHold(threading.Thread):
         with self.lock:
             self.target = seconds
             self.addr = None
+
+    def check_minute(self, frame):
+        # A write after pausing can leave the clock right but the frozen sky wrong (#1096).
+        # Share the writer's lock: Guest reads and writes use the same file position.
+        with self.lock:
+            if self.target is None:
+                raise ValueError("clock check needs a held time")
+            reading = clock_reading(self.g) if self.addr is not None else None
+            if reading is None or reading[0] != self.addr:
+                raise Hang(f"clock check at frame {frame}: no held clock in the current world")
+            seconds = reading[1]
+            minute = int(self.target // 60)
+            if seconds // 60 != minute:
+                raise Hang(f"clock check at frame {frame}: read {seconds:.2f} s after midnight,"
+                           f" expected {minute // 60:02d}:{minute % 60:02d}")
+        log(f"clock check at frame {frame}: {seconds:.2f} s after midnight")
 
     def run(self):
         last_trace = 0.0
@@ -765,7 +786,10 @@ class Session:
                 # fast this machine ran the frames since.
                 self.wait_frame((self.world_frame or 0) + round(float(rest[0]) * self.fps))
             elif op == "clock":
-                self.clock.set(None if rest[0] == "off" else parse_time(rest[0]))
+                if rest[0] == "check":
+                    self.clock.check_minute(self.game_frames() - (self.world_frame or 0))
+                else:
+                    self.clock.set(None if rest[0] == "off" else parse_time(rest[0]))
             elif op == "capture":
                 name = rest[0]
                 opts = dict(o.split("=", 1) for o in rest[1:])

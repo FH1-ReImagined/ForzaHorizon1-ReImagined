@@ -207,6 +207,44 @@ class SafetyTests(unittest.TestCase):
         guest.u32.side_effect = struct.error("short read")
         self.assertIsNone(rt.clock_address(guest))
 
+    def test_night_checks_live_clock_before_pause_and_capture(self):
+        cfg = rt.load_cfg()
+        steps = next(session["steps"] for session in cfg["session"] if session["name"] == "night_off")
+        steps = steps[steps.index("clock 23:00"):]
+        night, day = 82800.0, 57600.0
+        for pause, capture, stale, expected in (
+                (day, night, False, "pause"),  # a later write cannot repair the paused sky
+                (night, day, False, "capture"),
+                (night, float("nan"), False, "capture"),
+                (night, night, True, "pause"),  # the held address belongs to an old world
+                (night + 0.67, night, False, "ok")):  # one frame at 40 game seconds/s
+            with self.subTest(pause=pause, capture=capture, stale=stale):
+                s = self.session()
+                s.cfg, s.fps, s.world_frame = cfg, 60, 100
+                s.wait, s.send, s.shot = Mock(), Mock(), Mock(side_effect=lambda stem: [stem])
+                guest = Mock()
+                guest.u32.side_effect = {0x833CAAE4: 0x200000, 0x200004: 0x300000,
+                                         0x300004: 0x400000, 0x400000 + 232: 0x500000,
+                                         0x500000: 0x400000}.__getitem__
+                with patch.object(rt, "Guest", return_value=guest):
+                    s.clock = rt.ClockHold(0)
+
+                def wait_frame(frame):
+                    s.game_frames = lambda: frame
+                    s.clock.addr = (0x600000 if stale else 0x500000) + 10488
+                    guest.f32.return_value = pause if frame == s.world_frame + 20 * s.fps else capture
+
+                s.wait_frame = wait_frame
+                if expected == "ok":
+                    s.run_steps(steps, {"night_sky_off"})
+                    self.assertEqual(s.shot.call_count, cfg["defaults"]["shots"])
+                else:
+                    with self.assertRaisesRegex(rt.Hang, "clock"):
+                        s.run_steps(steps, {"night_sky_off"})
+                    self.assertEqual(s.send.called, expected == "capture")
+                    s.shot.assert_not_called()
+                guest.put_f32.assert_not_called()
+
     def test_dead_clock_without_an_exception_also_fails_session(self):
         s = self.session()
         s.clock = Mock(error=None, addr=0x500000)
