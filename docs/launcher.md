@@ -715,8 +715,10 @@ line logged just before it, when there is one (a `[FATAL]` line, for example). A
 removed the graphics device, shows the renderer's line (Direct3D 12's `D3D12 device removed: HRESULT ...`,
 Vulkan's `VK_ERROR_DEVICE_LOST` lines, or its failed-submission line when the device-lost line follows it)
 and the device-lost line, and says to send forza.log; on Vulkan it also names Settings > Advanced > Log >
-**Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
-card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
+**Detailed GPU reset report** (AMD only), unless that setting was on or the game chose an NVIDIA or Intel
+card. Play uses the vendor ID from a single Vulkan selection when available, falling back to the launch
+preference. The report includes the Vulkan selection in **Graphics device from log**. Its title is
+"Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
 "(VK_ERROR_DEVICE_LOST)". For a generic loss, Play and the report look for a single device selection in
 this session's startup and tail. Conflicting selections leave the API unnamed. Without a selection, the
 original launch can fall back to its planned renderer. After a launcher restart of the game (exit 75),

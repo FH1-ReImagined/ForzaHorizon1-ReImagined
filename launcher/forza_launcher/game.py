@@ -1115,6 +1115,7 @@ class DeviceLoss:
     lines: tuple      # the log lines that say it: the renderer's own line (if any), then DEVICE_LOST_LINE
     api: str | None   # DIRECT3D12, VULKAN or None (not in the log, and the caller did not know the renderer)
     detail: str       # "HRESULT 0x887A0005 DEVICE_REMOVED", "VK_ERROR_DEVICE_LOST" or "" (the log does not say)
+    vendor: str = ""  # the card the provider opened, when unambiguous
 
     def title(self) -> str:
         """For the crash report: "Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)"."""
@@ -1125,33 +1126,51 @@ class DeviceLoss:
 # The SDK's providers also list other adapters. Only their selection messages corroborate
 # a generic loss (d3d12_provider.cpp uses REXGPU_INFO, vulkan_provider.cpp uses REXLOG_INFO).
 _INFO = r"(?:\[[\d:. -]+\] )?\[info\] "
-_DEVICE = r" in use: \d+: \S.* \(vendor 0x[\da-fA-F]{4,8}, device 0x[\da-fA-F]{4,8}"
+_DEVICE = r" in use: \d+: (\S.*) \(vendor 0x([\da-fA-F]{4,8}), device 0x[\da-fA-F]{4,8}"
 _DXGI = re.compile(_INFO + r"\[gpu\] (?:\[t\d+\] )?(DXGI adapter" + _DEVICE + r"\))")
 _VK = re.compile(_INFO + r"\[core\] (?:\[t\d+\] )?(Vulkan device" + _DEVICE +
                  r", (?:discrete|integrated|virtual|software|other), API \d+\.\d+\.\d+\))")
 
 
-def _loss_renderer(startup, tail, fallback):
+@dataclass(frozen=True)
+class DeviceInUse:
+    api: str
+    description: str  # includes index and device ID, without the timestamp or thread
+    name: str
+    vendor: str
+
+
+def device_in_use(line) -> DeviceInUse | None:
+    if " in use: " in line:
+        for api, pattern in ((DIRECT3D12, _DXGI), (VULKAN, _VK)):
+            match = pattern.fullmatch(line)
+            if match:
+                return DeviceInUse(api, match[1], match[2], gpu.vendor_from_pci_id(int(match[3], 16)))
+    return None
+
+
+def _loss_device(startup, tail, fallback):
     seen = set()
     for lines in (startup.splitlines(), tail):
         for line in lines:
             if _is_error_line(line):
                 message = _log_message(line)
-                if message.startswith(DEVICE_LOST_LINE):
+                if message.startswith(DEVICE_LOST_LINE) or _VULKAN_LOSS.match(message):
                     break
                 # DXGI logs the selection before D3D12CreateDevice. A failed setup proves nothing.
                 if message.startswith(("Failed to create a Direct3D 12 feature level 11_0 device",
                                        "Graphics presentation setup failed", "Unable to create graphics provider",
                                        "Unable to create presenter")):
-                    return None
-            if " in use: " in line:
-                for api, pattern in ((DIRECT3D12, _DXGI), (VULKAN, _VK)):
-                    match = pattern.fullmatch(line)
-                    if match:
-                        seen.add((api, match[1]))  # startup and tail can overlap
+                    return None, ""
+            selected = device_in_use(line)
+            if selected is not None:
+                seen.add(selected)  # startup and tail can overlap
     if not seen:
-        return fallback
-    return next(iter(seen))[0] if len(seen) == 1 else None
+        return fallback, ""
+    if len(seen) != 1:
+        return None, ""
+    selected = seen.pop()
+    return selected.api, selected.vendor
 
 
 def device_loss(tail, renderer=None, *, startup=""):
@@ -1166,6 +1185,7 @@ def device_loss(tail, renderer=None, *, startup=""):
         return None
     if d3d12 is not None and vulkan is not None:
         return DeviceLoss(tuple(ln for ln in (d3d12, vulkan, lost) if ln is not None), None, "")
+    selected, vendor = _loss_device(startup, tail, renderer)
     if d3d12 is not None:
         m = _D3D12_REMOVED.search(_log_message(d3d12))
         api, detail, cause = DIRECT3D12, " ".join(filter(None, ("HRESULT " + m[1], m[2]))), d3d12
@@ -1174,8 +1194,9 @@ def device_loss(tail, renderer=None, *, startup=""):
     elif submit is not None:
         api, detail, cause = VULKAN, "", submit
     else:
-        api, detail, cause = _loss_renderer(startup, tail, renderer), "", None
-    return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail)
+        api, detail, cause = selected, "", None
+    return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail,
+                      vendor if selected == api else "")
 
 
 _PLAN_KEYS = ("gpu_backend", "gpu_plugin", "gpu_vendor", "gpu_device_lost_setup_breadcrumbs")
@@ -1238,7 +1259,9 @@ def session_evidence(log, roll, starts, tail, *, loss_only=False):
         except OSError:
             pass
     first = roll or log
-    if first is not None and (not loss_only or any(DEVICE_LOST_LINE in line for line in tail)):
+    if first is not None and (not loss_only or any(
+            DEVICE_LOST_LINE in line or (_is_error_line(line) and _VULKAN_LOSS.match(_log_message(line)))
+            for line in tail)):
         try:
             with first.open("rb") as f:
                 f.seek(starts[first])
@@ -1256,11 +1279,13 @@ def session_device_loss(plan, tail, startup, settings):
 
 def device_loss_summary(loss, code, settings=None):
     """The Play page's text. The Detailed GPU reset report sentence is for a Vulkan loss only, and not when the
-    setting was on already or the launch chose an NVIDIA or Intel card (--gpu_vendor, gpu_vendor_arg)."""
+    setting was on already or the game chose an NVIDIA or Intel card."""
     settings = settings or {}
     lines = "\n".join(loss.lines)
+    # An explicit vulkan_device suppresses --gpu_vendor, and automatic selection can fall back to another card.
+    vendor = loss.vendor or str(settings.get("gpu_vendor", "")).lower()
     ask = loss.api == VULKAN and not _on(settings.get("gpu_device_lost_setup_breadcrumbs", False)) \
-        and str(settings.get("gpu_vendor", "")).lower() not in ("nvidia", "intel")
+        and vendor not in (gpu.NVIDIA, gpu.INTEL)
     help_line = DEVICE_LOSS_SEND + (DEVICE_LOSS_VULKAN_SETTING if ask else "")
     return f"The game stopped (exit code {code}). {DEVICE_LOSS_TEXT}\nIn the log:\n{lines}\n{help_line}"
 
