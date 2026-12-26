@@ -27,7 +27,9 @@ chosen:
 
 Each CSV header starts a session. Window ranges select the recorded numbers in every session.
 Selected ledger windows must be complete and use the same command processor mode (split or
-single-thread). Incomplete windows and mixed modes exit 2 before writing a report.
+single-thread). Incomplete ledger windows, mixed modes and malformed selected GPU rows
+exit 2 before writing a report. GPU windows have no end marker, so a missing whole row
+cannot be detected.
 The ledger and GPU profile have independent windows and no shared session identifier. Use
 matching captures for comparisons. --run filters only the ledger by snapshot time.
 
@@ -38,6 +40,7 @@ import argparse
 import collections
 import csv
 import json
+import math
 import re
 import sys
 
@@ -68,6 +71,11 @@ class IncompleteLedgerWindow(ValueError):
     """A selected window ended before the ledger finished writing it."""
 
 
+class InvalidGpuRow(ValueError):
+    def __init__(self, window):
+        super().__init__("invalid or incomplete GPU row in session %d, window %d" % window)
+
+
 def profile_rows(f, windows, *, ledger=False, epochs=None):
     """Yield ((session, recorded window), row) for the selected windows in each CSV section."""
     session = 0
@@ -87,9 +95,11 @@ def profile_rows(f, windows, *, ledger=False, epochs=None):
             continue
         if epochs and not (epochs[0] <= num(row.get("epoch")) <= epochs[1]):
             continue
-        if ledger and (len(fields) != len(header) or not fields[-1]):
-            raise IncompleteLedgerWindow(
-                "incomplete ledger row in session %d, window %d" % (session, w))
+        if len(fields) != len(header) or not fields[-1]:
+            if ledger:
+                raise IncompleteLedgerWindow(
+                    "incomplete ledger row in session %d, window %d" % (session, w))
+            raise InvalidGpuRow((session, w))
         yield (session, w), row
 
 
@@ -160,6 +170,20 @@ def rt_name(surface, color, depth):
                                      d & 0xFFF)
 
 
+def gpu_lines(f):
+    # The profiler opens in append mode. After an interrupted write the new header can
+    # share a line with the last row, even one outside --gpu-windows. Split only the
+    # exact SDK header so that a new window 0 still starts a separate session.
+    header = "window,t_s,frames,busy_ms,zone,ms_per_frame,intervals_per_frame"
+    for line in f:
+        data = line.rstrip("\r\n")
+        if data != header and data.endswith(header):
+            yield data[:-len(header)]
+            yield header
+        else:
+            yield line
+
+
 def read_gpu(path, windows=None):
     """The GPU profile's pass rows: {label name: {kind: ms a frame}}, weighted by the frames
     in each selected GPU window with pass rows, including windows missing a given label."""
@@ -167,17 +191,27 @@ def read_gpu(path, windows=None):
     seen = set()
     frames = 0.0
     with open(path, newline="") as f:
-        for w, r in profile_rows(f, windows):
+        for w, r in profile_rows(gpu_lines(f), windows):
             zone = r["zone"]
             if not zone.startswith("pass|"):
                 continue
+            # A second short write can end inside the appended header, leaving a
+            # full column count but a cost like "6window". Never count it as zero.
+            try:
+                row_frames = float(r["frames"])
+                ms = float(r["ms_per_frame"])
+                intervals = float(r.get("intervals_per_frame", 0))
+            except (KeyError, ValueError):
+                raise InvalidGpuRow(w) from None
+            if not all(map(math.isfinite, (row_frames, ms, intervals))):
+                raise InvalidGpuRow(w)
             parts = zone.split("|")
             if len(parts) != 5:
                 continue
             if w not in seen:
                 seen.add(w)
-                frames += num(r["frames"])
-            sums[parts[1]][parts[4]] += num(r["ms_per_frame"]) * num(r["frames"])
+                frames += row_frames
+            sums[parts[1]][parts[4]] += ms * row_frames
     return {k: {kind: v / frames for kind, v in kinds.items()} for k, kinds in sums.items()} \
         if frames else {}
 
@@ -442,7 +476,10 @@ def main(argv=None):
         if not m:
             p.error("--gpu-windows A-B")
         gpu_windows = (int(m.group(1)), int(m.group(2)))
-    gpu = read_gpu(a.gpu, gpu_windows) if a.gpu else {}
+    try:
+        gpu = read_gpu(a.gpu, gpu_windows) if a.gpu else {}
+    except InvalidGpuRow as e:
+        p.error(str(e))
     text, results = report(labels, frame, per_window, gpu, a.delta, proc, split, a.render)
     sys.stdout.write(text)
     if a.json:

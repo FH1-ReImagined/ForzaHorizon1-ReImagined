@@ -152,6 +152,50 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(pass_cost_report.read_gpu(gpu), {"A": {"draws": 4}})
         self.assertEqual(pass_cost_report.read_gpu(gpu, (4, 4)), {"A": {"draws": 3}})
 
+    def test_interrupted_gpu_row_on_reopen(self):
+        first = "0,1,1,2,pass|A|track|2|readback,2,1\n"
+        prefix = "1,2,1,6.250,pass|A|track|2|readback"
+        last = prefix + ",6.2500,1.00"
+        second = GPU_HEADER + "0,1,1,4,pass|A|track|2|readback,4,1\n"
+        ledger_path = self.write("pass.csv", ledger())
+        # A second interruption inside the next header can leave seven fields again.
+        for cut in ("1,2,1", prefix, prefix + ",6", prefix + ",6.2500,",
+                    prefix + ",6window,t", last + "win"):
+            for appended in ("", second):
+                with self.subTest(cut=cut, appended=bool(appended)):
+                    path = self.write("gpu.csv", GPU_HEADER + first + cut + appended)
+                    js = self.write("saved.json", "unchanged")
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as ex:
+                            pass_cost_report.main([ledger_path, "--gpu", path, "--check",
+                                                   "--windows", "0-0", "--json", js])
+                    self.assertEqual(ex.exception.code, 2)
+                    self.assertIn("GPU", err.getvalue())
+                    self.assertIn("session 1, window 1", err.getvalue())
+                    self.assertEqual(out.getvalue(), "")
+                    with open(js) as f:
+                        self.assertEqual(f.read(), "unchanged")
+                    # Selecting only window 0 still needs both sessions' frame counts.
+                    code, text = run([ledger_path, "--gpu", path, "--gpu-windows", "0-0",
+                                      "--json", js, "--check"])
+                    self.assertEqual(code, 0, text)
+                    with open(js) as f:
+                        expected = {"A": {"readback": 3 if appended else 2}}
+                        self.assertEqual(json.load(f)["gpu"], expected)
+
+        # A complete row can end at EOF without a newline. Do not lose its cost on append.
+        path = self.write("full.csv", GPU_HEADER + first + last + second)
+        self.assertEqual(pass_cost_report.read_gpu(path), {"A": {"readback": 12.25 / 3}})
+
+    def test_sparse_gpu_rows_do_not_need_a_window_marker(self):
+        # 0670 could name unresolved work "?" without a class and layer.
+        path = self.write("gpu.csv", GPU_HEADER + "0,1,4,2,pass|?|draws,2,1\n"
+                          "4,2,7,1,other,1,1\n" + GPU_HEADER +
+                          "0,1,1,0,pass|A|track|2|draws,0,1")
+        self.assertEqual(pass_cost_report.read_gpu(path), {"A": {"draws": 0}})
+        self.assertEqual(pass_cost_report.read_gpu(path, (4, 4)), {})
+
     def test_appended_ledger_checks_each_window(self):
         # The errors would cancel if window 0 in the two runs shared a counter.
         path = self.write("pass.csv", ledger(issued_off=1) + ledger(issued_off=-1) +
