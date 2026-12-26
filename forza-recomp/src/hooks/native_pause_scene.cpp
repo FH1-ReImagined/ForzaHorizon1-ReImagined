@@ -15,7 +15,7 @@
 #include "../platform/native_pause_art.h"
 #include "../platform/native_pause_expansions.h"
 #include "../platform/native_pause_pages.h"
-#include "../platform/drone_camera.h"
+#include "../platform/drone_mode.h"
 #include "../platform/native_friends.h"
 #include "../platform/native_car_packs.h"
 #include "../platform/native_live_competition.h"
@@ -230,7 +230,8 @@ menu::PauseCapabilities Capabilities(Native& ui) {
           session&&session->members.size()>5,state.end_free_roam,
           ActionAvailable(ui.base,2)&&offline_cars::Available(ui.base,state.screen)};
   caps.live_competition = caps.world_map;
-  caps.drone_active = forza::drone::Active();
+  caps.drone_available = caps.photo_mode && drone::Allowed();
+  caps.drone_active = drone::photo.Flying();
   caps.car_packs = !state.car_packs.packs.empty();
   caps.can_disconnect = LiveCanDisconnect();
   caps.in_session = session.has_value();
@@ -458,7 +459,7 @@ std::string Description(std::string_view id, bool enabled) {
   if (id == "settings") return "Audio, graphics, controls and difficulty";
   if (id == "photo_mode") return forza::online_photo::Active() ?
       "Single frame\nSession stays live" : "Frame your shot";
-  if (id == "drone_mode") return "Fly the camera free\nRS swaps Photo Mode and Drone Mode";
+  if (id == "drone_mode") return "Fly the camera free\nRS or T swaps cameras";
   if (id == "car_tuning") return "Adjust your current car setup";
   if (id == "difficulty") return "Driving assists and difficulty";
   if (id == "graphics") return "Display and graphics settings";
@@ -1734,6 +1735,14 @@ void Activate(Native& ui, const std::string& id) {
   if(*action==menu::PauseAction::HorizonSolo&&!caps.can_go_solo)return;
   if (*action == menu::PauseAction::TuneCar && !caps.car_tuning) return;
   if (*action == menu::PauseAction::ChangeCar && !caps.change_car) return;
+  if (*action == menu::PauseAction::DroneMode) {
+    if (!caps.CanUseDrone()) return;
+    if (caps.drone_active) {
+      drone::photo.Close();
+      state.refreshed = {};
+      return;
+    }
+  }
   if ((*action == menu::PauseAction::WorldMap || *action == menu::PauseAction::ChangeCar ||
        *action == menu::PauseAction::Garage || *action == menu::PauseAction::Autoshow) && !caps.world_map)
     return;
@@ -1743,18 +1752,6 @@ void Activate(Native& ui, const std::string& id) {
       state.controller.page_id().value_or("home"),
       state.controller.focused_tile_id().value_or(""),state.social_help,state.social_return,
       state.social_session,state.help_from_session};
-  if (*action == menu::PauseAction::DroneMode) {
-    // Like Graphics: the child is created while the parent is still up, so no
-    // Page(..., false) runs first. Photo Mode is the drone's UI and camera.
-    if (!caps.photo_mode) return;
-    forza::drone::RequestPhotoStart();
-    if (!fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11)) {
-      forza::drone::ClearPhotoStart();
-      return_bookmark.reset();
-      Page(ui.ctx, ui.base, screen, true);
-    }
-    return;
-  }
   if (*action == menu::PauseAction::Graphics) {
     // The native graphics adapter hides its parent only after creating the
     // child. Failed allocation must leave this page interactive.
@@ -1796,7 +1793,13 @@ void Activate(Native& ui, const std::string& id) {
       if(!requested)online_intent.reset();
       break;
     }
-    case A::PhotoMode: requested = caps.photo_mode && fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11); break;
+    case A::DroneMode:
+    case A::PhotoMode:
+      if (*action == A::DroneMode) drone::photo.Request();
+      else drone::photo.Close();
+      requested = caps.photo_mode && fh1_pause_actions::Dispatch(ui.ctx, ui.base, screen, 11);
+      if (!requested) drone::photo.Close();
+      break;
     case A::DriverStats: requested = fh1_pause_actions::OpenCareerStats(ui.ctx, ui.base, screen); break;
     case A::Audio: requested = fh1_pause_actions::OpenAudio(ui.ctx, ui.base, screen); break;
     case A::Controls: requested = fh1_pause_actions::OpenControls(ui.ctx, ui.base, screen); break;
@@ -1960,6 +1963,7 @@ bool Page(PPCContext& ctx, uint8_t* base, uint32_t screen, bool show) {
   if (screen != state.screen) return false;
   Native ui(ctx, base);
   state.visible = show;
+  if (show) drone::photo.Close();
   state.reset_pressed={};
   if (!show) CancelWorldConnection();
   if (!show && state.directory && state.directory->editing_search) {

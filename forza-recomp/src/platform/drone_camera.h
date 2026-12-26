@@ -9,8 +9,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 
+#include "drone_mode.h"
 #include "hud_overlay.h"
 #include <rex/input/input.h>
 
@@ -39,56 +39,20 @@ inline void ObservePad(const PadState& pad) {
 inline bool Active() { return ActiveFlag().load(std::memory_order_relaxed); }
 inline void SetActive(bool on) { ActiveFlag().store(on, std::memory_order_relaxed); }
 
-// A change asked for by the native menu, the pad toggle or photo mode. The camera
-// consumes it on its next update: 1 activates, 2 deactivates.
-inline std::atomic<int>& RequestFlag() {
-  static std::atomic<int> request{0};
-  return request;
+// The stock camera keeps the shutter, Back and its other UI controls.
+// RS belongs to the whole tile visit. Only the drone owns movement and boost.
+inline void FilterPhotoPad(uint16_t& buttons, int16_t& right_x, int16_t& right_y) {
+  const auto input = photo.Controls();
+  if (input == PhotoVisit::Input::None) return;
+  using namespace rex::input;
+  buttons &= ~X_INPUT_GAMEPAD_RIGHT_THUMB;
+  if (input == PhotoVisit::Input::Toggle) return;
+  buttons &= ~(X_INPUT_GAMEPAD_DPAD_LEFT | X_INPUT_GAMEPAD_DPAD_RIGHT |
+               X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_DPAD_DOWN |
+               X_INPUT_GAMEPAD_LEFT_SHOULDER | X_INPUT_GAMEPAD_RIGHT_SHOULDER |
+               X_INPUT_GAMEPAD_X);
+  right_x = right_y = 0;
 }
-inline void RequestActivate() { RequestFlag().store(1, std::memory_order_relaxed); }
-inline void RequestDeactivate() { RequestFlag().store(2, std::memory_order_relaxed); }
-inline int TakeRequest() { return RequestFlag().exchange(0, std::memory_order_relaxed); }
-
-// Drone Mode starts in Photo Mode: the request waits for its camera, then activates.
-inline std::atomic<bool>& PhotoStartFlag() {
-  static std::atomic<bool> on{false};
-  return on;
-}
-inline void RequestPhotoStart() { PhotoStartFlag().store(true, std::memory_order_relaxed); }
-inline void ClearPhotoStart() { PhotoStartFlag().store(false, std::memory_order_relaxed); }
-inline bool PhotoStartPending() { return PhotoStartFlag().load(std::memory_order_relaxed); }
-inline bool Pending() {
-  return RequestFlag().load(std::memory_order_relaxed) != 0 || PhotoStartPending();
-}
-
-// Test aid for scripted screenshot runs: FORZA_DRONE=1 detaches once the player is
-// driving, so the frontend is left alone.
-inline bool TestWants() {
-  static const bool on = std::getenv("FORZA_DRONE") != nullptr;
-  return on;
-}
-// FORZA_DRONE_PHOTO=1: wait for Photo Mode and fly it (scripted runs).
-inline bool TestPhotoWants() {
-  static const bool on = [] {
-    if (!std::getenv("FORZA_DRONE_PHOTO")) return false;
-    RequestPhotoStart();
-    return true;
-  }();
-  return on;
-}
-
-// What the drone HUD shows: height above the start, distance from it and speed.
-struct Telemetry {
-  float height = 0, distance = 0, speed = 0;
-};
-inline std::atomic<Telemetry>& LatestTelemetry() {
-  static std::atomic<Telemetry> value;
-  return value;
-}
-inline void SetTelemetry(const Telemetry& value) {
-  LatestTelemetry().store(value, std::memory_order_relaxed);
-}
-inline Telemetry ReadTelemetry() { return LatestTelemetry().load(std::memory_order_relaxed); }
 
 // An XInput stick axis outside the deadzone, as -1..1.
 inline float Axis(int16_t value) {

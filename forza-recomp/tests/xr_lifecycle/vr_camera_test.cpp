@@ -7,6 +7,10 @@ bool forza_minimap_camera = false;
 bool active = false;
 float exposure = 1;
 int exposure_writes = 0;
+namespace forza::drone {
+bool allowed = true;
+bool Allowed() { return allowed; }
+}
 namespace forza::xr {
 bool CockpitActive() { return active; }
 bool Tracing() { return false; }
@@ -41,12 +45,67 @@ int main() {
   Store32(base + director + kActiveCamera, camera);
   Store32(base + camera, FORZA_ADDR(0x82075DD4));
   PutFloat(base + director + kFov, 1.0821f);
+  {
+    using namespace forza::drone;
+    using namespace rex::input;
+    float view[16]{};
+    for (int i = 0; i < 16; i += 5) PutFloat(base + director + kViewMatrix + i * 4, 1);
+    photo.CameraScreen(0);  // ordinary Photo Mode must not arm the drone
+    CHECK(!photo.Open());
+    photo.Request();
+    CHECK(!DroneView(base, director, true, view));
+    photo.CameraScreen(0);
+    CHECK(DroneView(base, director, true, view));
+    CHECK(photo.Flying() && !forza::replay::CameraEnabled());
+    uint16_t buttons = X_INPUT_GAMEPAD_RIGHT_SHOULDER | X_INPUT_GAMEPAD_X |
+                       X_INPUT_GAMEPAD_DPAD_UP | X_INPUT_GAMEPAD_RIGHT_THUMB | X_INPUT_GAMEPAD_BACK;
+    int16_t x = 123, y = -456;
+    FilterPhotoPad(buttons, x, y);
+    CHECK(buttons == X_INPUT_GAMEPAD_BACK && !x && !y);
+    // Save and Big Shot hold the same view and return the controls to FH1.
+    float held[16];
+    photo.CameraScreen(3);
+    ObservePad({X_INPUT_GAMEPAD_DPAD_UP});
+    CHECK(DroneView(base, director, true, held) && !std::memcmp(held, view, sizeof(view)));
+    buttons = X_INPUT_GAMEPAD_X;
+    FilterPhotoPad(buttons, x, y);
+    CHECK(buttons == X_INPUT_GAMEPAD_X);
+    photo.CameraScreen(0);
+    ObservePad({X_INPUT_GAMEPAD_RIGHT_THUMB});
+    CHECK(!DroneView(base, director, true, view) && photo.Open());
+    CHECK(!DroneView(base, director, true, view));  // held RS is one edge
+    ObservePad({});
+    CHECK(!DroneView(base, director, true, view));
+    ObservePad({X_INPUT_GAMEPAD_RIGHT_THUMB});
+    CHECK(DroneView(base, director, true, view));
+    ObservePad({});
+    photo.Close();
+    CHECK(!DroneView(base, director, true, view));
+    photo.Request();
+    allowed = false;
+    { PosedView posed(base, director, "view"); }
+    CHECK(!photo.Open());
+    allowed = true;
+    // Translation cannot escape the radius, but yaw still takes effect.
+    float edge[16]{};
+    edge[0] = edge[5] = edge[10] = edge[15] = 1;
+    edge[12] = -200;
+    float origin[3]{}, eye[3];
+    HeadPose step{};
+    step.x = 1;
+    step.yaw = 10;
+    DroneStep(edge, origin, step);
+    forza::replay::Eye(edge, eye);
+    CHECK(std::abs(eye[0] - 200) < .001f && edge[0] < 1);
+  }
   { PosedView view(base, director, "view"); }
   CHECK(exposure_writes == 0 && cull_scale == 1);
   // Cockpit -> menu/lost session -> cockpit again. Frustum calls must not clear the pose.
   for (int transition = 0; transition < 2; ++transition) {
     active = true;
+    forza::drone::photo.Request();
     { PosedView view(base, director, "view"); }
+    CHECK(!forza::drone::photo.Open());
     CHECK(exposure == float(vr_exposure_speed) && cull_scale < 1);
     { PosedView view(base, director, "frustum"); }
     CHECK(exposure == float(vr_exposure_speed) && cull_scale < 1);

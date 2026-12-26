@@ -146,7 +146,6 @@ inline std::optional<PauseAction> FindPauseAction(std::string_view id) {
 struct PauseCapabilities {
   bool world_map = false;
   bool photo_mode = false;
-  bool drone_active = false;  // the free camera is flying right now
   bool my_profile = false;
   bool garage = false;
   bool autoshow = false;
@@ -171,6 +170,12 @@ struct PauseCapabilities {
   bool can_go_solo = false;
   bool car_packs = false;
   bool live_competition = false;
+  bool drone_available = false;
+  bool drone_active = false;
+
+  bool CanUseDrone() const {
+    return drone_available && !in_session && photo_mode && (!native[11].present || native[11].enabled);
+  }
 
   bool NativeEnabled(uint32_t action) const {
     return native[action].enabled && !(action == 7 && disconnected_by_player);
@@ -223,8 +228,8 @@ inline std::vector<Tile> MakePauseHome(const PauseCapabilities& caps) {
   auto rally = caps.rally_installed ? PublishedTile(caps, 6, "horizon_rally") : std::nullopt;
   auto message = PublishedTile(caps, 5, "message_center");
   auto photo = StockShortcut(caps, 11, "photo_mode", "PHOTO MODE", caps.photo_mode);
-  // Drone Mode shares Photo Mode's availability: both are free-roam utilities.
-  auto drone = caps.photo_mode
+  // The drone uses the stock photo screen, but only in offline Colorado free roam.
+  auto drone = caps.CanUseDrone()
       ? std::optional<Tile>(Tile{"drone_mode",
                                  caps.drone_active ? "EXIT DRONE" : "DRONE MODE",
                                  {}, "drone_mode", true, true})
