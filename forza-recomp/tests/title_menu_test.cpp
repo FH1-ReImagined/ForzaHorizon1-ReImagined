@@ -57,10 +57,12 @@ REXCVAR_DEFINE_STRING(shader_prebuild_only, "false", "GPU", "test");
 namespace {
 using namespace forza::graphics_menu;
 constexpr uint32_t kMenu = 0x100;
+constexpr uint32_t kPauseScreen = 0x800;
 constexpr float kSpacing = 40;
 std::array<uint8_t, 0x8000> memory{};
 uint32_t native_calls = 0;
 uint32_t benchmark_calls = 0;
+uint32_t pause_list_binds = 0;
 bool leave_title = false;
 bool graphics_snapshot = false;
 bool fail_params = false;
@@ -200,6 +202,10 @@ bool TryInput(PPCContext&, uint8_t*) { return false; }
 void Tick(PPCContext&, uint8_t*) {}
 }
 namespace forza::ultrawide {
+void PauseListBind(uint8_t* base, uint32_t screen) {
+  Check(base == memory.data() && screen == kPauseScreen, "pause bind forwards the guest screen");
+  ++pause_list_binds;
+}
 Extent OutputSize() { Check(graphics_snapshot, "snapshot only for Graphics"); return {}; }
 Extent DrawingSize() { Unexpected(); return {}; }
 }
@@ -210,14 +216,17 @@ int VblankHz() { Check(allow_commit, "vblank only while committing"); return 60;
 void ResetRenderTiming() { Check(allow_commit, "timing reset only while committing"); }
 }
 // The shared row bridge probes whether the active menu belongs to native pause.
-// This fixture owns only the title menu, so these checked probes return false.
-// Actual pause/tuning operations remain forbidden by the guards above.
+// Only the pause fixture is owned. Title rows must still use the stock bridge.
 namespace forza::native_quit {
 void Cancel() {} // The title-only fixture has no pending pause exit.
 void Title(PPCContext&, uint8_t*, uint32_t) { Unexpected(); }
 }
 namespace forza::native_pause_scene {
 bool Owns(uint32_t screen) {
+  if (screen == kPauseScreen) {
+    Check(!from_main_menu && pause_list_binds == 1, "ultrawide sees the bind before native pause takes it");
+    return true;
+  }
   Check(from_main_menu && screen == kMenu, "ownership probe stays on the title owner");
   return false;
 }
@@ -1197,6 +1206,11 @@ int main() {
     reset();
     fs::remove_all(folder);
   }
+  // Even when native pause skips the stock list, the bind must reach ultrawide.
+  PPCContext pause{};
+  pause.r3.u32 = kPauseScreen;
+  MenuBind(pause, memory.data());
+  Check(pause_list_binds == 1, "native pause forwards exactly one bind");
   std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure, graphics Save "
              "and saved choices at start passed\n", stderr);
 }
