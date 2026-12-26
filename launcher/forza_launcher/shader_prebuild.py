@@ -34,6 +34,7 @@ import re
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import TITLE_ID, __version__, cleanenv, paths
@@ -448,6 +449,31 @@ def _sha1(path: Path) -> str:
     return _SHA1_MEMO[key]
 
 
+def _vulkan_driver_prefix(plan, log_file):
+    """The device the SDK opened, which can differ from the requested index or vendor."""
+    from .game import session_roll, session_start
+    # The selection precedes "Initializing shader storage", outside _log_tail.
+    first = session_roll(plan) or log_file
+    try:
+        with open(first, "rb") as f:
+            f.seek(session_start(plan, first))
+            startup = f.read(32768)
+    except (OSError, TypeError):
+        return ""
+    devices = re.findall(rb"Vulkan device in use: \d+: [^\r\n]+ \(vendor 0x([0-9A-Fa-f]{4,8}), "
+                         rb"device 0x([0-9A-Fa-f]{4,8}),", startup)
+    if len(devices) != 1:
+        return ""
+    vendor, device = devices[0]
+    return f"{TITLE_ID}-{int(vendor, 16):08X}-{int(device, 16):08X}-"
+
+
+def _vulkan_request(plan):
+    settings = _toml_settings(plan)
+    return {"gpu_vendor": (_setting(plan, "gpu_vendor", settings) or "").lower(),
+            "vulkan_device": _setting(plan, "vulkan_device", settings) or "-1"}
+
+
 def driver_files(plan) -> list:
     """The SDK's driver pipeline cache files (<title>-<vendor>-<device>-<driver>-<versions>.vkpc) under
     the cache root: their names change with the GPU and its driver."""
@@ -644,11 +670,16 @@ def _vulkan_overrides(settings):
     return {k: v for k, v in values.items() if v != defaults.get(k)}
 
 
-def _missing_store_files(files, stores):
+def _missing_store_files(files, stores, prefix=""):
     # UI and scene are separate caches, even if their filenames match. Only
     # require folders the prebuild recorded, as a run can write just one.
     active = [f for f in files if f.parent.parent in stores]
     if active:
+        if prefix:
+            # The SDK leaves other GPUs' files here. Narrow each folder only
+            # when the prebuild identified one exact file for the device.
+            counts = Counter(f.parent for f in active if f.name.startswith(prefix))
+            active = [f for f in active if counts[f.parent] != 1 or f.name.startswith(prefix)]
         return {f.parent for f in active} != {f.parent for f in active if f.is_file()}
     # Unknown layout or a fallback to native rendering. Keep the old check.
     return bool(files) and not any(f.is_file() for f in files)
@@ -685,8 +716,14 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
     root = cache_root(plan)
     stores = {store.parent.parent for store in vulkan_stores(plan, now["stores"])}
     drivers = [root / f for f in stamp.get("driver") or []]
-    if drivers and _cache_on(plan, DRIVER_SETTING) and _missing_store_files(drivers, stores):
-        return "stale", "Your graphics driver changed since the last prebuild."
+    if drivers and _cache_on(plan, DRIVER_SETTING):
+        device = stamp.get("driver_device")
+        prefix = ""
+        if isinstance(device, dict) and isinstance(device.get("prefix"), str) \
+                and device.get("request") == _vulkan_request(plan):
+            prefix = device["prefix"]
+        if _missing_store_files(drivers, stores, prefix):
+            return "stale", "Your graphics driver changed since the last prebuild."
     packs = [root / f for f in stamp.get("packs") or []]
     pack_on = shader_pack_on(plan)
     if pack_on and stamp.get("packs") is not None:
@@ -864,8 +901,11 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
                 translated += int(line.split(PACK_LINE, 1)[1].split("(", 1)[1].split(" ", 1)[0])
         except (IndexError, ValueError):
             pass
-    return {"seconds": seconds, "pipelines": created, "parts": part, "translated": translated,
-            "started": started_at}
+    result = {"seconds": seconds, "pipelines": created, "parts": part, "translated": translated,
+              "started": started_at}
+    if d3d12 is None and _cache_on(plan, DRIVER_SETTING):
+        result["driver_prefix"] = _vulkan_driver_prefix(plan, log_file)
+    return result
 
 
 def _written_since(log_file, started_at, slack=2.0) -> bool:
@@ -909,6 +949,9 @@ def write_stamp(plan, result: dict, files: dict):
                  seconds=round(result.get("seconds", 0), 1), time=int(time.time()), pack_on=pack_on,
                  packs=pack_files(plan, result.get("started")) if pack_on else [],
                  translated=result.get("translated", 0))
+    # Keep the full list for older launchers and for a changed adapter request.
+    if len(stamp["driver"]) > 1 and result.get("driver_prefix"):
+        stamp["driver_device"] = {"prefix": result["driver_prefix"], "request": _vulkan_request(plan)}
     d = prebuild_dir(plan)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / (STAMP_NAME + ".new")

@@ -210,6 +210,45 @@ class RunGameTests(unittest.TestCase):
         self.assertEqual(result["translated"], 1489)
         self.assertTrue(seen and seen[-1][1] == 32 and seen[-1][2] == 1)
 
+    def test_prebuild_records_the_vulkan_device_actually_opened(self):
+        from forza_launcher import game
+        intel = "[i] Vulkan device in use: 0: Intel (vendor 0x8086, device 0x46A6, integrated, API 1.3.0)\n"
+        nvidia = "[i] Vulkan device in use: 1: NVIDIA (vendor 0x10DE, device 0x28A0, discrete, API 1.3.0)\n"
+        for startup, expected in ((nvidia, "stale"), ("", "done"), (intel + nvidia, "done")):
+            with self.subTest(startup=startup), tempfile.TemporaryDirectory() as tmp:
+                # The requested device can fail. Only this run's final selection counts.
+                plan = plan_in(tmp, "--vulkan_device=0", "--gpu_vendor=nvidia",
+                               "--vulkan_store_pipeline_cache=true", "--fh1_scene_720p_native_hud=true")
+                log = game.log_path_of(plan)
+                log.write_text(intel, encoding="utf-8")
+                for store in shader_prebuild.vulkan_stores(plan):
+                    local = store.parent.parent / "local"
+                    local.mkdir(parents=True)
+                    (local / "4D5309C9-00008086-000046A6-00013402-2026022820261018.vkpc").write_bytes(b"Intel")
+                    selected = local / "4D5309C9-000010DE-000028A0-90204000-2026022820261018.vkpc"
+                    selected.write_bytes(b"NVIDIA")
+
+                def start(*args, **kwargs):
+                    with log.open("a", encoding="utf-8") as f:
+                        f.write(startup + "Initializing shader storage\nSHADER_PREBUILD: complete, exiting\n")
+                    return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+                with mock.patch.object(game, "rotate_log", return_value=False), \
+                        mock.patch.object(game, "clean_shm"), mock.patch("subprocess.Popen", start):
+                    result = shader_prebuild.run_game(plan)
+                shader_prebuild.write_stamp(plan, result, {})
+                self.assertEqual(len(shader_prebuild.read_stamp(plan)["driver"]), 4)  # still readable by old launchers
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                selected.unlink()  # NVIDIA scene lost, Intel scene and both UI files still present
+                self.assertEqual(shader_prebuild.status(plan)[0], expected)
+                # A different request can select a different GPU. Preserve the
+                # old file check until a prebuild confirms the new selection.
+                plan.argv.append("--vulkan_device=2")
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                plan.argv.pop()
+                plan.argv.append("--gpu_vendor=intel")
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
     def test_exit_without_the_done_line_fails(self):
         with self.assertRaises(shader_prebuild.PrebuildError):
             self.run_fake("fail")
