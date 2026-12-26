@@ -1,6 +1,7 @@
 """Crash reports use only disposable logs/configs; never run or read a player's game."""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from contextlib import ExitStack
 from pathlib import Path
 import sys
 import tempfile
@@ -182,7 +183,7 @@ Authorization: Bearer private-unquoted
 
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QMessageBox
 except ImportError:
     QApplication = None
 
@@ -195,39 +196,83 @@ class DialogTests(unittest.TestCase):
 
     def setUp(self):
         from forza_launcher.ui.crash_report import CrashReportDialog
+        mocks = ExitStack()
+        self.addCleanup(mocks.close)
+        self.clipboard = mocks.enter_context(patch.object(QApplication, "clipboard")).return_value
+        self.browser = mocks.enter_context(patch("forza_launcher.browser.open_url", return_value=True))
+        self.question = mocks.enter_context(patch.object(QMessageBox, "question", return_value=QMessageBox.Cancel))
         self.dialog = CrashReportDialog(crash_report.CrashReport("Crash: fixture", "fixture report", None))
         self.addCleanup(self.dialog.close)
         self.addCleanup(self.dialog.deleteLater)
 
     def test_open_is_explicit_and_uses_edited_report(self):
-        with patch("forza_launcher.browser.QDesktopServices.openUrl", return_value=True) as browser:
-            self.dialog.show()
-            self.app.processEvents()
-            browser.assert_not_called()
-            self.dialog.title.setText("Edited title")
-            self.dialog.body.setPlainText("Edited report")
-            self.dialog.github.click()
-        query = parse_qs(urlparse(browser.call_args.args[0].toString()).query)
+        self.dialog.show()
+        self.app.processEvents()
+        self.browser.assert_not_called()
+        self.dialog.title.setText("Edited title")
+        self.dialog.body.setPlainText("Edited report")
+        self.dialog.github.click()
+        self.question.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+        query = parse_qs(urlparse(self.browser.call_args.args[0].toString()).query)
         self.assertEqual(query["body"], ["Edited report"])
         self.assertEqual(query["title"], ["Edited title"])
 
-    def test_long_report_is_copied_intact_and_draft_explains_paste(self):
-        body = "日本語\n" * 8000
+    def test_long_report_explains_paste_before_copy_or_browser_and_can_cancel(self):
+        body = "x" * crash_report.MAX_ISSUE_URL
         self.dialog.body.setPlainText(body)
-        with patch("forza_launcher.browser.QDesktopServices.openUrl", return_value=True) as browser:
-            self.dialog.github.click()
-        self.assertEqual(self.app.clipboard().text(), body)
-        self.assertIn("paste it", self.dialog.notice.text())
-        url = browser.call_args.args[0].toString()
+        self.dialog.github.click()
+        self.question.assert_called_once()
+        prompt = self.question.call_args.args[2].lower()
+        self.assertIn("paste", prompt)
+        self.assertIn("description", prompt)
+        self.assertEqual(self.question.call_args.args[-1], QMessageBox.Cancel)
+        self.clipboard.setText.assert_not_called()
+        self.browser.assert_not_called()
+        self.assertEqual(self.dialog.body.toPlainText(), body)
+
+    def test_long_report_is_copied_intact_and_draft_has_no_placeholder(self):
+        title = "日" * self.dialog.title.maxLength()
+        body = "日本語\n" * 8000
+        self.dialog.title.setText(title)
+        self.dialog.body.setPlainText(body)
+        self.question.return_value = QMessageBox.Yes
+        self.dialog.github.click()
+        self.clipboard.setText.assert_called_once_with(body)
+        self.browser.assert_called_once()
+        url = bytes(self.browser.call_args.args[0].toEncoded()).decode("ascii")
         self.assertLessEqual(len(url), crash_report.MAX_ISSUE_URL)
-        self.assertIn("Paste the crash report", parse_qs(urlparse(url).query)["body"][0])
+        query = parse_qs(urlparse(url).query, keep_blank_values=True)
+        self.assertEqual(query, {"title": [title], "labels": ["bug"], "body": [""]})
+        self.assertIn("paste", self.dialog.notice.text().lower())
+
+    def test_long_report_stays_copied_if_the_browser_fails(self):
+        body = "x" * crash_report.MAX_ISSUE_URL
+        self.dialog.body.setPlainText(body)
+        self.question.return_value = QMessageBox.Yes
+        self.browser.return_value = False
+        self.dialog.github.click()
+        self.clipboard.setText.assert_called_once_with(body)
+        self.assertIn("Could not open", self.dialog.notice.text())
+        self.assertIn("clipboard", self.dialog.notice.text())
+        self.assertEqual(self.dialog.body.toPlainText(), body)
+
+    def test_no_handoff_if_even_the_title_will_not_fit(self):
+        # The current title cap leaves ample space. Exercise a tighter URL budget.
+        self.dialog.title.setText("日" * self.dialog.title.maxLength())
+        with patch.object(crash_report, "MAX_ISSUE_URL", 500):
+            self.dialog.github.click()
+        self.question.assert_not_called()
+        self.browser.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+        self.assertIn("title", self.dialog.notice.text().lower())
 
     def test_browser_failure_preserves_report_and_offers_copy(self):
-        with patch("forza_launcher.browser.QDesktopServices.openUrl", return_value=False):
-            self.dialog.github.click()
+        self.browser.return_value = False
+        self.dialog.github.click()
         self.assertIn("Could not open", self.dialog.notice.text())
         self.dialog.copy.click()
-        self.assertEqual(self.app.clipboard().text(), "fixture report")
+        self.clipboard.setText.assert_called_once_with("fixture report")
 
     def test_save_writes_reviewed_text_and_cancel_does_nothing(self):
         with tempfile.TemporaryDirectory() as temp:
