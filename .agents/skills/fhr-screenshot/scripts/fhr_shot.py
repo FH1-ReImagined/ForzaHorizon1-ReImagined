@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Capture exact game output, a game window, or the desktop when requested."""
 import argparse
-import glob
 import os
 import re
 import shutil
@@ -51,14 +50,14 @@ def in_engine(run_dir: Path, out: Path, timeout: float) -> Path:
     if not run_dir.is_dir():
         raise SystemExit(f"Run directory does not exist: {run_dir}")
     trigger = run_dir / "shot.trigger"
-    before = set(glob.glob(str(run_dir / "forza_shot_*.ppm")))
+    before = set(run_dir.glob("forza_shot_*.ppm"))
     trigger.touch()
     deadline = time.monotonic() + timeout
     shot = None
     while time.monotonic() < deadline:
-        fresh = set(glob.glob(str(run_dir / "forza_shot_*.ppm"))) - before
+        fresh = set(run_dir.glob("forza_shot_*.ppm")) - before
         if fresh:
-            shot = Path(max(fresh, key=lambda p: Path(p).stat().st_mtime))
+            shot = max(fresh, key=lambda p: p.stat().st_mtime)
             break
         time.sleep(0.25)
     if shot is None:
@@ -271,7 +270,8 @@ def window(out: Path, match: str) -> Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Screenshot Forza Horizon 1: ReImagined.")
+    parser = argparse.ArgumentParser(
+        description="Screenshot Forza Horizon 1: ReImagined.", allow_abbrev=False)
     parser.add_argument("--name", default="shot", help="file name after the date (default: shot)")
     parser.add_argument("--out-dir", help="where to save (default: screenshots/ in the game repository)")
     modes = parser.add_mutually_exclusive_group()
