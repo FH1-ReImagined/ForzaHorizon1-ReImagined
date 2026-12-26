@@ -261,9 +261,79 @@ class OfferAgainTests(unittest.TestCase):
         self.assertEqual(shader_prebuild.status(wider)[0], "stale")
         self.assertEqual(shader_prebuild.status(taller)[0], "stale")
 
+    def store(self, name, pipelines):
+        f = shader_prebuild.cache_root(plan_in(self.tmp)) / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"\0" * (20 + shader_prebuild.XPSO_RECORD * pipelines))
+
+    def test_played(self):
+        plan = plan_in(self.tmp)
+        self.assertFalse(shader_prebuild.played(plan))
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)
+        self.assertTrue(shader_prebuild.played(plan))
+
+    def test_played_counts_the_store_of_the_current_settings(self):
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)
+        self.store("fh1-live-v1-1920x1080-2x2/scene/shaders/shareable/4D5309C9.fbo.vk.xpso", 600)
+        self.store("fh1-live-v1-1920x1080-2x2/ui/shaders/shareable/4D5309C9.fbo.vk.xpso", 450)
+
+        def played(*args):
+            return shader_prebuild.played(plan_in(self.tmp, *args))
+        split = "--fh1_scene_720p_native_hud=true"
+        hd = ("--fh1_output_width=1920", "--fh1_output_height=1080")
+        self.assertTrue(played(split, "--fh1_native_scene_scale=2", *hd))          # its scene and ui together
+        self.assertFalse(played(split, "--fh1_native_scene_scale=1", *hd))         # another scene scale
+        self.assertFalse(played(split, "--fh1_native_scene_scale=2"))              # another output size
+        self.assertTrue(played("--fh1_upscaler=dlaa", *hd))                        # the same folder
+        self.assertFalse(played("--fh1_upscaler=quality", *hd))
+        self.assertFalse(played("--fh1_upscaler=new_mode", *hd))                   # not known: recommend it
+        self.assertTrue(played("--fh1_upscaler=off", *hd))                         # not split: the main store
+
+    def test_the_split_store_names(self):
+        for mode, height, scale in (("quality", 1080, 1), ("balanced", 1080, 1), ("dlss", 1080, 1), ("smaa", 1080, 2),
+                                    ("quality", 1440, 2), ("dlss", 1440, 1), ("fsr3_native", 1440, 2),
+                                    ("fsr3_balanced", 2160, 2), ("fsr3_performance", 2160, 2), ("dlaa", 2160, 3)):
+            width = height * 16 // 9
+            stores = shader_prebuild.vulkan_stores(plan_in(
+                self.tmp, f"--fh1_upscaler={mode}", f"--fh1_output_width={width}", f"--fh1_output_height={height}"))
+            self.assertEqual({f.parents[3].name for f in stores}, {f"fh1-live-v1-{width}x{height}-{scale}x{scale}"})
+            self.assertEqual({f.parents[2].name for f in stores}, {"ui", "scene"})
+        # The split needs the fbo path: with fsi the game keeps to the main store.
+        self.assertEqual([f.name for f in shader_prebuild.vulkan_stores(plan_in(
+            self.tmp, "--fh1_upscaler=dlaa", "--render_target_path_vulkan=fsi"))], ["4D5309C9.fsi.vk.xpso"])
+
+    def test_played_at_exactly_the_limit_on_each_system(self):
+        self.assertEqual(shader_prebuild.XPSO_RECORD, 68 if sys.platform == "win32" else 66)
+        plan = plan_in(self.tmp)
+        for record in (68, 66):      # Windows, and Linux and macOS
+            with mock.patch.object(shader_prebuild, "XPSO_RECORD", record):
+                self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 999)
+                self.assertFalse(shader_prebuild.played(plan), record)
+                self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1000)
+                self.assertTrue(shader_prebuild.played(plan), record)
+
+    def test_played_counts_the_render_path_in_use(self):
+        fbo, fsi = plan_in(self.tmp), plan_in(self.tmp, "--render_target_path_vulkan=fsi")
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 510)
+        self.store("shaders/shareable/4D5309C9.fsi.vk.xpso", 510)
+        self.assertFalse(shader_prebuild.played(fbo))
+        self.assertFalse(shader_prebuild.played(fsi))
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)
+        self.assertTrue(shader_prebuild.played(fbo))
+        self.assertTrue(shader_prebuild.played(plan_in(self.tmp, "--render_target_path_vulkan=any")))
+        self.assertFalse(shader_prebuild.played(fsi))     # after a switch the game starts with the other store
+
+    def test_played_counts_vulkan_only(self):
+        self.store("shaders/shareable/4D5309C9.rov.d3d12.xpso", 2000)
+        self.assertFalse(shader_prebuild.played(plan_in(self.tmp)))
+
     def test_states(self):
         plan = plan_in(self.tmp)
-        self.assertEqual(shader_prebuild.status(plan)[0], "none")
+        self.assertEqual(shader_prebuild.status(plan), ("recommended", shader_prebuild.VULKAN_FIRST))   # never run (#1258)
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 675)     # some play: a session still builds many
+        self.assertEqual(shader_prebuild.status(plan)[0], "recommended")
+        self.store("shaders/shareable/4D5309C9.fbo.vk.xpso", 1100)    # hours of play: Optional, so no note on Play
+        self.assertEqual(shader_prebuild.status(plan), ("none", shader_prebuild.VULKAN_PLAYED))
         self.stamp(plan)
         state, text = shader_prebuild.status(plan)
         self.assertEqual(state, "done")

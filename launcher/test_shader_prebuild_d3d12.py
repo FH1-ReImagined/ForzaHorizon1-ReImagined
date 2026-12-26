@@ -31,8 +31,9 @@ DRIVERS = [("Intel(R) UHD Graphics", r"PCI\VEN_8086&DEV_9BC4", "31.0.101.2115"),
            ("Microsoft Basic Display Adapter", r"ROOT\BasicDisplay", "10.0.26100.1")]
 
 
-def record(vs, ps=0, salt=0):
-    return P.d3d12_record(struct.pack("<QQQQ", vs, 0, ps, 0) + struct.pack("<8I", salt, *[0] * 7))
+def record(vs, ps=0, salt=0, msaa=0):
+    return P.d3d12_record(struct.pack("<QQQQ", vs, 0, ps, 0) +
+                          struct.pack("<8I", salt, 0, (msaa & 3) << P.D3D12_MSAA_SHIFT, 0, 0, 0, 0, 0))
 
 
 def plan_in(tmp, *argv, toml='gpu_backend = "d3d12"\n', plugin=b"MZ" + MARK + b"\0"):
@@ -59,7 +60,8 @@ class Base(unittest.TestCase):
         self.lists = Path(self.tmp) / "data"
         self.lists.mkdir()
         # No shipped Direct3D 12 list unless a test ships one; this PC's display drivers are fixed.
-        patches = [mock.patch.object(SP, "d3d12_list_path", side_effect=self.shipped),
+        patches = [mock.patch.object(paths, "LAUNCHER_ROOT", Path(self.tmp)),
+                   mock.patch.object(paths, "PKG_DIR", Path(self.tmp)),
                    mock.patch.object(gpu, "display_driver_entries", side_effect=lambda: list(self.drivers)),
                    mock.patch.object(SP, "d3dscache_root", side_effect=lambda: self.d3dscache)]
         for p in patches:
@@ -73,12 +75,9 @@ class Base(unittest.TestCase):
         d.mkdir()
         return d
 
-    def shipped(self, path):
-        f = self.lists / SP.D3D12_LIST_NAME.format(path=path)
-        return f if f.is_file() else None
-
-    def ship(self, path, *records):
-        (self.lists / SP.D3D12_LIST_NAME.format(path=path)).write_bytes(P.d3d12_header(path) + b"".join(records))
+    def ship(self, path, *records, mode=None):
+        name = path if mode is None else f"{path}.{mode}"
+        (self.lists / SP.D3D12_LIST_NAME.format(path=name)).write_bytes(P.d3d12_header(path) + b"".join(records))
 
     def stamp(self, plan, vendor="intel", pipelines=456):
         path = SP.render_target_path(plan, vendor)
@@ -232,6 +231,38 @@ class OfferTests(Base):
         self.assertEqual(SP.backend(plan), "d3d12")
         self.assertEqual(SP.render_target_path(plan, cfg.gpu_vendor()), "rov")
         self.assertEqual(SP.status(plan, vendor=cfg.gpu_vendor())[0], "none")
+        # The launcher chose Direct3D 12 there: "Recommended" until the first prebuild (#725)
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            self.assertTrue(cfg.d3d12_for_intel_driver())
+            state, text = SP.status(plan, vendor=cfg.gpu_vendor(), recommend_first=cfg.d3d12_for_intel_driver())
+        self.assertEqual(state, "recommended")
+        self.assertTrue(text.startswith(SP.D3D12_INTEL_FIRST), text)
+
+    def test_recommended_before_the_first_prebuild_only_when_asked(self):
+        """recommend_first (the Direct3D 12 the launcher chose for the Intel Vulkan driver) turns 'none' into
+        'recommended' with the measured reason; a done, stale or unavailable step and Vulkan are unchanged."""
+        plan = plan_in(self.tmp, "--gpu_vendor=intel")
+        write_store(plan, "rov", record(1, 2))
+        none_state, none_text = SP.status(plan, vendor="intel")
+        self.assertEqual(none_state, "none")
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True),
+                         ("recommended", f"{SP.D3D12_INTEL_FIRST} {none_text}"))
+        self.assertEqual(SP.D3D12_INTEL_FIRST, (
+            "Direct3D 12 is set on this PC's Intel graphics. On our 10th generation Intel UHD test laptop, "
+            "with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from an empty shader "
+            "cache without the prebuild, and started in all 6 with it."))     # what was measured (#725), nothing more
+        empty = plan_in(self.sub("empty"), "--gpu_vendor=intel")      # nothing to prebuild yet
+        self.assertEqual(SP.status(empty, vendor="intel", recommend_first=True)[0], "unavailable")
+        self.ship("rov", record(1, 2))
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True)[0], "recommended")
+        self.stamp(plan)
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True)[0], "done")
+        self.drivers = [("Intel(R) UHD Graphics", r"PCI\VEN_8086&DEV_9BC4", "31.0.101.2141")] + DRIVERS[1:]
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True),
+                         ("stale", "Your graphics driver changed since the last prebuild."))
+        vulkan = plan_in(self.tmp, "--gpu_backend=vulkan")
+        self.assertEqual(SP.status(vulkan, recommend_first=True), SP.status(vulkan))     # Vulkan's step is its own
+        self.assertEqual(SP.status(plan, "Rebuild needed", recommend_first=True), ("rebuild", "Rebuild needed"))
 
 
 class StaleTests(Base):
@@ -260,6 +291,47 @@ class StaleTests(Base):
                          ("stale", "Your graphics settings changed since the last prebuild."))
         self.assertEqual(SP.status(plan_in(self.tmp, toml='gpu_backend = "d3d12"\ngpu_vendor = "intel"\n'))[0], "done")
         self.assertEqual(SP.status(plan_in(self.tmp), vendor="intel")[0], "done")
+
+    def test_scene_msaa_change(self):
+        # #1090: with no mode list shipped, changing Scene anti-aliasing selects the same list and stays done.
+        off = plan_in(self.tmp, "--gpu_vendor=intel", toml='gpu_backend = "d3d12"\nscene_msaa = "off"\n')
+        self.assertEqual(SP.status(off)[0], "done")
+        self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=off"))[0], "done")
+        self.assertEqual(SP.status(plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=game"))[0], "done")
+        # Once a distinct mode list ships, switching to that mode invalidates the stamp.
+        self.ship("rov", record(1), record(2))
+        self.stamp(self.plan)
+        self.assertEqual(SP.status(off)[0], "done")
+        self.ship("rov", record(1), mode="off")
+        self.assertEqual(SP.status(off)[0], "stale")
+        self.assertEqual(SP.status(self.plan)[0], "done")
+
+    def test_scene_msaa_is_case_sensitive(self):
+        # Matches scene_tiling.h ParseMode: only lowercase '2x' and 'off' are recognized; anything else is 'game'.
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=Off")), "game")
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=2X")), "game")
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=off")), "off")
+        self.assertEqual(SP.d3d12_scene_msaa(plan_in(self.tmp, "--scene_msaa=2x")), "2x")
+
+    def test_old_game_stamp_stays_valid_until_the_selected_list_changes(self):
+        self.ship("rov", record(1), record(2))
+        self.stamp(self.plan)
+        stamp = SP.read_stamp(self.plan, "d3d12")
+        del stamp["scene_msaa"]
+        with mock.patch.object(SP, "read_stamp", return_value=stamp):
+            self.assertEqual(SP.status(self.plan)[0], "done")
+            self.ship("rov", record(1), mode="off")
+            self.assertEqual(SP.status(self.plan)[0], "done")
+            self.ship("rov", record(2), mode="game")
+            self.assertEqual(SP.status(self.plan)[0], "stale")
+
+    def test_explicit_2x_overrides_toml_and_selects_only_its_path(self):
+        plan = plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=2x",
+                       toml='gpu_backend = "d3d12"\nscene_msaa = "off"\n')
+        self.ship("rtv", record(3), mode="2x")
+        self.ship("rov", record(4), mode="off")
+        self.ship("rov", record(5), mode="2x")
+        self.assertEqual(SP.d3d12_identity(plan, "rov")["list_file"], "pipelines-4D5309C9.rov.2x.d3d12.xpso")
 
     def test_driver_change(self):
         self.drivers[0] = ("Intel(R) UHD Graphics", r"PCI\VEN_8086&DEV_9BC4", "31.0.101.2141")
@@ -376,15 +448,18 @@ class RunTests(Base):
         script.write_text(FAKE_GAME.replace("MODE_VALUE", repr(mode)))
         plan = plan_in(self.tmp, "--store_shaders=false")
         plan.argv = [sys.executable, str(script), f"--log_file={self.tmp}/forza.log", "--store_shaders=false", *extra]
-        seen, real = [], subprocess.Popen
+        seen = []
 
         def start(*a, **k):
-            proc = real(*a, **k)
+            proc = subprocess.Popen(*a, **k)
             self.procs.append(proc)
             self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
             return proc
         self.procs = []
-        with mock.patch("forza_launcher.game.clean_shm"), mock.patch.object(SP.subprocess, "Popen", side_effect=start):
+        # Tool checks can run in other launcher threads. Only watch the prebuild's game process.
+        process = SimpleNamespace(Popen=start, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+                                  TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch("forza_launcher.game.clean_shm"), mock.patch.object(SP, "subprocess", process):
             result = SP.run_game(plan, lambda d, t, part: seen.append((d, t, part)), log=lambda _t: None, poll=0.02,
                                  d3d12=dict(self.LIMITS, **limits))
         return result, seen
@@ -495,6 +570,118 @@ class WholeStepTests(Base):
         self.assertEqual((stamp["path"], stamp["pipelines"], stamp["added"]), ("rov", 711, 2))
         self.assertEqual(SP.status(plan)[0], "done")
         self.assertIsNone(SP.read_stamp(plan))   # Vulkan's stays untouched
+
+    def test_seed_uses_capture_membership_including_shared_draws(self):
+        ps, vs = bytes(range(64)), bytes(range(100, 148))
+        hv, hp = xxh3_64(vs), xxh3_64(ps)
+        r1x = record(hv, hp, salt=1, msaa=0)
+        r4x = record(hv, hp, salt=2, msaa=2)
+        recipes = Path(self.tmp) / "recipes.json"
+        P.write_list(str(recipes), {"format": 2, "title": "4D5309C9", "storage_versions": [], "pipelines": [],
+                                    "shaders": {f"{hv:016X}": {"type": "vs", "from": "file"},
+                                                f"{hp:016X}": {"type": "ps", "from": "file"}}})
+        src = Path(self.tmp) / "a.fxobj"
+        hdr = lambda magic, u: struct.pack(">9I", magic, 0x2C, len(u), 0, 0, 0, 0x24, 0, 0) + struct.pack(">2I", 0, len(u)) + u  # noqa: E731
+        src.write_bytes(b"\0" * 7 + hdr(0x102A1100, ps) + hdr(0x102A1101, vs))
+        cfg = SimpleNamespace(gpu_vendor=lambda: "intel")
+        # Each capture can include draws at either sample count. A missing mode falls back
+        # to the whole combined list, even when another mode has its own list.
+        extra = record(hv, hp, salt=3, msaa=2)
+        self.ship("rov", r1x, r4x, extra)
+        self.ship("rov", r1x, r4x, mode="off")
+        self.ship("rov", r1x, extra, mode="game")
+        for setting, expected in (("off", [r1x, r4x]), ("game", [r1x, extra]), ("2x", [r1x, r4x, extra])):
+            with self.subTest(scene_msaa=setting):
+                plan = plan_in(self.sub(f"msaa_{setting}"), "--gpu_vendor=intel",
+                               toml=f'gpu_backend = "d3d12"\nscene_msaa = "{setting}"\n')
+                with mock.patch.object(SP, "d3d12_recipe_files", return_value=[recipes]), \
+                        mock.patch.object(SP, "game_sources", return_value=[str(src)]):
+                    seeded = SP.seed_d3d12(cfg, None, plan, "rov", log=lambda _t: None)
+                self.assertEqual((seeded["listed"], seeded["added"]), (len(expected), len(expected)))
+                stored = P.read_d3d12(str(SP.d3d12_store_dir(plan) / "4D5309C9.rov.d3d12.xpso"), path="rov")
+                self.assertEqual(stored["records"], expected)
+
+    def test_off_fallback_keeps_both_sample_counts_and_existing_records(self):
+        plan = plan_in(self.tmp, "--gpu_vendor=intel", "--scene_msaa=off")
+        vs = bytes(range(32))
+        hv = xxh3_64(vs)
+        own = record(hv, salt=9)
+        write_store(plan, "rov", own)
+        r1x, r4x = record(hv, msaa=0), record(hv, msaa=2)
+        self.ship("rov", r1x, r4x)
+        self.ship("rov", r1x, mode="game")
+        self.ship("rtv", r1x, mode="off")
+        store = SP.d3d12_store_dir(plan)
+        with mock.patch.object(SP, "game_sources", return_value=[]), \
+                mock.patch.object(SP, "d3d12_recipe_files", return_value=[]), \
+                mock.patch.object(P, "d3d12_build_shaders", return_value=({hv: (0, vs)}, {})) as build:
+            result = SP.seed_d3d12(None, None, plan, "rov", log=lambda _: None)
+        self.assertEqual(build.call_args.args[0], [r1x, r4x])
+        self.assertEqual((result["listed"], result["kept"], result["added"]), (2, 1, 2))
+        self.assertEqual(P.read_d3d12(str(store / P.d3d12_store_name("rov")))["records"], [own, r1x, r4x])
+
+    def test_seed_replaces_mismatched_store(self):
+        # #1090: seed_d3d12 passes replace_mismatched=True so an old-version store is moved aside instead of failing.
+        ps, vs = bytes(range(64)), bytes(range(100, 148))
+        hv, hp = xxh3_64(vs), xxh3_64(ps)
+        self.ship("rov", record(hv, hp, msaa=2))
+        recipes = Path(self.tmp) / "recipes.json"
+        P.write_list(str(recipes), {"format": 2, "title": "4D5309C9", "storage_versions": [], "pipelines": [],
+                                    "shaders": {f"{hv:016X}": {"type": "vs", "from": "file"},
+                                                f"{hp:016X}": {"type": "ps", "from": "file"}}})
+        src = Path(self.tmp) / "a.fxobj"
+        hdr = lambda magic, u: struct.pack(">9I", magic, 0x2C, len(u), 0, 0, 0, 0x24, 0, 0) + struct.pack(">2I", 0, len(u)) + u  # noqa: E731
+        src.write_bytes(b"\0" * 7 + hdr(0x102A1100, ps) + hdr(0x102A1101, vs))
+        plan = plan_in(self.sub("mismatched"), "--gpu_vendor=intel")
+        store_dir = SP.d3d12_store_dir(plan)
+        store_dir.mkdir(parents=True, exist_ok=True)
+        # Wrong render target path header inside the ROV store file: triggers D3D12StoreError unless replaced.
+        (store_dir / P.d3d12_store_name("rov")).write_bytes(P.d3d12_header("rtv") + record(1, 2))
+        cfg = SimpleNamespace(gpu_vendor=lambda: "intel")
+        with mock.patch.object(SP, "d3d12_recipe_files", return_value=[recipes]), \
+                mock.patch.object(SP, "game_sources", return_value=[str(src)]):
+            seeded = SP.seed_d3d12(cfg, None, plan, "rov", log=lambda _t: None)
+        self.assertEqual(seeded["added"], 1)
+        self.assertEqual(seeded["moved_aside"], ["4D5309C9.rov.d3d12.xpso.old"])
+        self.assertTrue((store_dir / "4D5309C9.rov.d3d12.xpso.old").is_file())
+
+    def test_prebuild_time_limit_scales_with_stored_pipelines(self):
+        # #1090: prebuild_d3d12 must pass a non-zero per-pipeline time allowance to run_game.
+        self.assertGreater(SP.D3D12_LIMIT_PER_PIPELINE, 0)
+        plan = plan_in(self.sub("limits"), "--gpu_vendor=intel")
+        write_store(plan, "rov", record(1, 2, salt=1), record(3, 4, salt=2), record(5, 6, salt=3))
+        cfg = SimpleNamespace(gpu_vendor=lambda: "intel")
+        seen = {}
+
+        def fake_run(_plan, _progress, _cancelled, _log, d3d12=None):
+            seen["d3d12"] = d3d12
+            return {"pipelines": 3, "seconds": 1.0, "started": time.time()}
+
+        with mock.patch.object(SP, "run_game", side_effect=fake_run):
+            SP.prebuild_d3d12(cfg, None, plan, log=lambda _t: None)
+        self.assertEqual(seen["d3d12"]["limit"], SP.D3D12_LIMIT_BASE + SP.D3D12_LIMIT_PER_PIPELINE * 3)
+        self.assertGreater(seen["d3d12"]["limit"], SP.D3D12_LIMIT_BASE)
+
+
+class RealLookupTests(unittest.TestCase):
+    """Unmocked tests of d3d12_list_path and d3d12_recipe_files (#1090)."""
+
+    def test_list_lookup_respects_render_target_path(self):
+        rov = SP.d3d12_list_path("rov")
+        self.assertIsNotNone(rov)
+        self.assertEqual(rov.name, "pipelines-4D5309C9.rov.d3d12.xpso")
+        rtv = SP.d3d12_list_path("rtv")
+        self.assertTrue(rtv is None or rtv.name == "pipelines-4D5309C9.rtv.d3d12.xpso")
+
+    def test_recipe_files_include_d3d12_recipes_for_all_shipped_records(self):
+        files = SP.d3d12_recipe_files()
+        names = [f.name for f in files]
+        self.assertIn("pipelines-4D5309C9.json", names)
+        self.assertIn("pipelines-4D5309C9.d3d12.json", names)
+        shipped = P.read_d3d12(str(SP.d3d12_list_path("rov")), path="rov")
+        have = P.recipe_hashes([P.load_list(str(f)) for f in files])
+        without = [r for r in shipped["records"] if any(h and h not in have for h in P.record_shaders(r))]
+        self.assertEqual(without, [])
 
 
 class DisplayDriverTests(unittest.TestCase):

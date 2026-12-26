@@ -179,6 +179,7 @@ set(FORZA_SOURCES
     src/hooks/scene_resolution.cpp
     src/hooks/scene_tiling.cpp
     src/hooks/world_detail.cpp
+    src/hooks/world_lighting.cpp
     src/hooks/car_detail.cpp
     src/hooks/livery_bake.cpp
     src/hooks/shadow_filter.cpp
@@ -212,6 +213,7 @@ set(FORZA_SOURCES
     src/hooks/world_events.cpp
     src/hooks/telemetry.cpp
     src/hooks/discord_details.cpp
+    src/hooks/fatal_error.cpp
     src/kernel/content_manifest.cpp
     src/kernel/critical_section.cpp
     src/kernel/file_delete_on_close.cpp
@@ -239,6 +241,7 @@ set(FORZA_SOURCES
     src/platform/achievement_toast.cpp
     src/platform/guest_cpu.cpp
     src/platform/discord_presence.cpp
+    src/platform/close_watchdog.cpp
     src/platform/cursor_idle.cpp
     src/platform/auto_pause.cpp
     src/platform/cpu_target.cpp

@@ -77,6 +77,64 @@ class Detection(unittest.TestCase):
         # a name that says nothing, an id that does
         self.assertEqual(gpu.vendor_from_adapters(["Display adapter PCI\\VEN_10DE&DEV_1"])[0], gpu.NVIDIA)
 
+    def test_display_name_drops_the_maker_and_device_id(self):
+        # the name detection stores keeps them (vendor_from_adapters reads them); the screen shows the card (#1185)
+        names, _ = gpu.parse_powershell(json.dumps({"gpus": [
+            {"Name": "NVIDIA GeForce GTX 1650 Ti", "AdapterCompatibility": "NVIDIA",
+             "PNPDeviceID": "PCI\\VEN_10DE&DEV_1F95&SUBSYS_1E911043&REV_A1\\4&CEA572A&0&0008"}]}))
+        self.assertEqual(gpu.vendor_from_adapters(names), (gpu.NVIDIA, names[0]))
+        self.assertEqual(gpu.display_name(names[0]), "NVIDIA GeForce GTX 1650 Ti")
+        for name, shown in (("Intel(R) UHD Graphics Intel Corporation PCI\\VEN_8086&DEV_9BC4", "Intel(R) UHD Graphics"),
+                            ("AMD Radeon(TM) Graphics Advanced Micro Devices, Inc. PCI\\VEN_1002&DEV_1638",
+                             "AMD Radeon(TM) Graphics"),
+                            ("AMD Radeon(TM) Graphics Advanced Micro Devices", "AMD Radeon(TM) Graphics"),   # wmic
+                            ("Display adapter PCI\\VEN_10DE&DEV_1", "Display adapter"),
+                            # other buses: a virtual machine's adapter, a display or an audio device id
+                            ("Microsoft Hyper-V Video Microsoft VMBUS\\{da0a7802-e377-4aac-8e77-0558eb1073f8}",
+                             "Microsoft Hyper-V Video Microsoft"),
+                            ("Intel(R) UHD Graphics Intel Corporation DISPLAY\\INT3470\\4&1A2B3C4D&0",
+                             "Intel(R) UHD Graphics"),
+                            ("NVIDIA GeForce RTX 3060 NVIDIA HDAUDIO\\FUNC_01&VEN_10DE&DEV_0097", "NVIDIA GeForce RTX 3060"),
+                            # Windows gave neither name nor maker: nothing to show, the caller shows the vendor
+                            ("PCI\\VEN_10DE&DEV_1F95&SUBSYS_1E911043&REV_A1", ""), ("  VMBUS\\{da0a7802}  ", ""),
+                            ("NVIDIA graphics", "NVIDIA graphics"), ("Steam Deck", "Steam Deck"),
+                            ("Intel", "Intel"), ("", "")):
+            self.assertEqual(gpu.display_name(name), shown, name)
+        self.assertEqual(gpu.vendor_from_adapters(["PCI\\VEN_10DE&DEV_1F95"])[0], gpu.NVIDIA)   # the id alone still names it
+
+    def test_dry_run_names_the_card_without_its_device_id(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from forza_launcher import cli, game
+        plan = SimpleNamespace(toml_path="forza.toml", toml_text="", env={}, unset=[], cwd=".", server_argv=[], notes=[],
+                               command_line=lambda: "forza")
+        for name, shown in (("NVIDIA GeForce GTX 1650 Ti NVIDIA PCI\\VEN_10DE&DEV_1F95", "NVIDIA GeForce GTX 1650 Ti"),
+                            ("PCI\\VEN_10DE&DEV_1F95", "NVIDIA"), ("", "no")):
+            with tempfile.TemporaryDirectory() as t:
+                c = Config(Path(t) / "launcher.json")
+                c.gpu.update(checked=True, vendor=gpu.NVIDIA, detected=gpu.NVIDIA if name else "", name=name)
+                out = io.StringIO()
+                with mock.patch("forza_launcher.config.Config", return_value=c), \
+                        mock.patch.object(game, "find_game", return_value=(object(), [])), \
+                        mock.patch.object(game, "build_plan", return_value=plan), \
+                        mock.patch.object(cli, "utf8_stdio"), contextlib.redirect_stdout(out):
+                    self.assertEqual(cli.dry_run(), 0)
+                self.assertIn(f"# graphics card: NVIDIA (detected: {shown})\n", out.getvalue())
+
+    def test_linux_names_are_shown_as_they_are(self):
+        # Linux detection's names hold no backslash, so display_name leaves them whole
+        names = [gpu.LABELS[v] for v in gpu.LABELS]
+        for vendor_ids, board in ((["0x10de"], "Some Board"), (["0x1002"], "Some Board"), (["0x8086"], "Some Board"),
+                                  (["0x1002"], "Jupiter")):
+            with tempfile.TemporaryDirectory() as t:
+                fake_sysfs(t, vendor_ids, board=board)
+                names.append(gpu.detect_linux(t).name)
+        self.assertIn("Steam Deck", names)
+        for name in names:
+            self.assertNotIn("\\", name)
+            self.assertEqual(gpu.display_name(name), name)
+
     def test_override_and_failure(self):
         with mock.patch.dict(os.environ, {"FORZA_GPU": "intel"}):
             self.assertEqual(gpu.detect().vendor, gpu.INTEL)
@@ -136,6 +194,23 @@ class Presets(unittest.TestCase):
         with mock.patch.object(gpu, "IS_WINDOWS", False):
             self.assertEqual(gpu.warnings(gpu.NVIDIA, {"gpu_backend": "d3d12"}), [])
             self.assertNotIn("gpu_backend", gpu.settings_for(gpu.NVIDIA))
+
+    def test_the_intel_driver_hint_joins_only_the_intel_direct3d_12_line(self):
+        # A driver sentence joins Intel's "Recommended:" line on Direct3D 12 for either problem (the one its warning
+        # has: the legacy hint, or the Vulkan 1.2 warning's sentence that names the generations); every other card's
+        # line, Intel's on a working driver and every line on Linux stay word for word.
+        uhd = {"name": "Intel(R) UHD Graphics", "vendor_id": 0x8086, "device_id": 0x9BC4, "type": 1,
+               "api": "1.2.131", "driver": 0}
+        hint = gpu.intel_driver_hint(uhd)
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            for reason, sentence in ((gpu.OLD_API, gpu.old_api_driver_text()), (gpu.LEGACY_DRIVER, hint)):
+                self.assertTrue(gpu.preset_summary(gpu.INTEL, True, uhd, reason).endswith(" " + sentence), reason)
+                for vendor in (gpu.NVIDIA, gpu.AMD, gpu.DECK):
+                    self.assertEqual(gpu.preset_summary(vendor, True, uhd, reason), gpu.preset(vendor).summary)
+            self.assertEqual(gpu.preset_summary(gpu.INTEL), gpu.preset(gpu.INTEL).summary)
+        with mock.patch.object(gpu, "IS_WINDOWS", False):
+            for vendor in (gpu.INTEL, gpu.NVIDIA, gpu.AMD, gpu.DECK):
+                self.assertEqual(gpu.preset_summary(vendor, True, uhd, gpu.OLD_API), gpu.preset(vendor).summary)
 
 
 class ConfigFlow(unittest.TestCase):
