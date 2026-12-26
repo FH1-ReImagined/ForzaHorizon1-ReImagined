@@ -565,6 +565,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   // challenges (hooks/world_challenge.cpp) watch player 1's pad and hide what they use from
   // the game.
   if (user == 0) {
+    const uint16_t raw_buttons = state.buttons;
     bool block_all = false;
     state.buttons &= uint16_t(
         ~forza::KeyboardUiPad(state.buttons, state.sticks[0], state.sticks[1], block_all));
@@ -580,9 +581,11 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     if (auto& camera = forza::drone::Pad(); camera.Enabled()) {
       if (own_pad_read || block_all || social_pause || auto_pause || forza::benchmark::WantsPad() ||
           forza::replay::ReplayController().Suspended())
-        camera.Clear();
+        camera.ObserveInactive(raw_buttons);
       else
         camera.Route(state.buttons, state.sticks);
+    } else {
+      camera.ObserveInactive(raw_buttons);
     }
     state.buttons &= uint16_t(~forza::WorldChallengePad(state.buttons));
     // SELECT on a won event's title card, and Custom Race's A for the card; nothing of it

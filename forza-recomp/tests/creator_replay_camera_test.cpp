@@ -57,6 +57,36 @@ static void PortableControls() {
   pad.AddTo(keys);
   assert(!keys.forward && !keys.look_left && !keys.boost);
 
+  // Require a release and a fresh press after a menu or input-mode change.
+  auto poll = [&](uint16_t input) {
+    buttons = input;
+    sticks[2] = 24000;
+    pad.Route(buttons, sticks);
+    keys = {};
+    pad.AddTo(keys);
+    return keys.toggle;
+  };
+  for (auto mode : {Mode::Ready, Mode::Detached}) {
+    pad.SetMode(Mode::Off);
+    pad.ObserveInactive(0xc0);
+    pad.SetMode(Mode::Off);
+    pad.SetMode(mode);
+    for (int i = 0; i < 2; ++i) {
+      assert(!poll(0xc1) && keys.forward == (mode == Mode::Detached));
+      assert(sticks[2] == (mode == Mode::Ready ? 24000 : 0));
+    }
+    assert(!poll(0x40) && buttons == 0x40);
+    assert(poll(0xc0) && !buttons);
+  }
+  // Pause and resume between polls while still holding both sticks.
+  pad.SetMode(Mode::Off);
+  pad.SetMode(Mode::Ready);
+  assert(!poll(0xc0));
+  pad.SetMode(Mode::Off);
+  pad.ObserveInactive(0);
+  pad.SetMode(Mode::Ready);
+  assert(poll(0xc0));
+
   // Pan a pitched camera about world up without introducing roll or moving its eye.
   float view[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -10,-2,-5,1};
   const float eye[3] = {10,2,5};
