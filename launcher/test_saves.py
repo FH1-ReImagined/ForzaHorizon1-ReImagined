@@ -1,6 +1,7 @@
 """Snapshots only touch disposable fixtures; no installed save is discovered."""
 import hashlib
 import json
+from contextlib import ExitStack
 from pathlib import Path
 import os
 import shutil
@@ -306,6 +307,24 @@ game.prepare_xenia(Config(Path(sys.argv[1])), refresh=True)
         self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
         self.assertEqual(len(list(parent.glob('.xenia-*/keep'))), 3)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows denies deletion of an open file')
+    def test_failed_copy_keeps_marker_until_open_staged_file_can_be_removed(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        with ExitStack() as files:
+            def interrupted(src, dst):
+                dst.mkdir()
+                files.enter_context((dst/'header').open('wb')).write(b'partial')
+                raise OSError('interrupted copy')
+
+            with patch.object(shutil, 'copytree', interrupted), self.assertRaisesRegex(OSError, 'interrupted'):
+                self.prepare(refresh=True)
+            work, = self.dest.parent.glob('.xenia-import-*')
+            self.assertTrue((work/'.importing').is_file())
+        self.prepare()
+        self.assertFalse(work.exists())
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
     def reparse(self, match, tag):
         # Model Windows lstat metadata over ordinary temporary files on every test OS.
         lstat = Path.lstat
@@ -320,7 +339,7 @@ game.prepare_xenia(Config(Path(sys.argv[1])), refresh=True)
 
     def test_sync_placeholders_allowed_only_on_the_read_only_source(self):
         cloud = 0x9000001A  # IO_REPARSE_TAG_CLOUD
-        with self.reparse(lambda p: p.is_relative_to(self.source), cloud):
+        with self.reparse(lambda p: p.is_relative_to(self.source.parent.parent), cloud):
             self.prepare()
         self.assertEqual((self.dest/self.career).read_bytes(), self.original)
         (self.dest/self.career).write_bytes(self.progress)
@@ -332,9 +351,10 @@ game.prepare_xenia(Config(Path(sys.argv[1])), refresh=True)
         self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
 
     def test_source_junctions_and_symlinks_are_rejected_before_copying(self):
-        for tag, path in ((0xA0000003, '00000001/ForzaProfile'), (0xA000000C, self.career),
-                          (0xA000000C, 'header')):
-            with self.subTest(path=path), self.reparse(lambda p: p == self.source/path, tag):
+        for tag, path in ((0xA0000003, self.source.parent.parent), (0xA0000003, self.source.parent),
+                          (0xA0000003, self.source/'00000001/ForzaProfile'),
+                          (0xA000000C, self.source/self.career), (0xA000000C, self.source/'header')):
+            with self.subTest(path=path), self.reparse(lambda p: p == path, tag):
                 with patch.object(shutil, 'copytree') as copy, self.assertRaises(saves.SaveError):
                     self.prepare()
                 copy.assert_not_called()
