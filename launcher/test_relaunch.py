@@ -149,6 +149,7 @@ class WindowPollTests(unittest.TestCase):
         session.poll.return_value = game.RELAUNCH_EXIT_CODE
         session.relaunch.return_value = relaunch_result
         win = SimpleNamespace(session=session, session_plan=None, poll=MagicMock(), play=MagicMock(),
+                              _import_ingame_graphics=MagicMock(return_value=(False, "")),
                               _prepare_crash_report=MagicMock(),
                               _close_after_game=closing, close=MagicMock())
         MainWindow._poll(win)
@@ -159,6 +160,7 @@ class WindowPollTests(unittest.TestCase):
         self.assertIs(win.session, session)
         session.cleanup.assert_not_called()
         win.poll.stop.assert_not_called()
+        win._import_ingame_graphics.assert_not_called()
 
     def test_refused_restart_ends_the_session(self):
         from unittest.mock import patch
@@ -167,6 +169,7 @@ class WindowPollTests(unittest.TestCase):
         self.assertIsNone(win.session)
         session.cleanup.assert_called_once()
         win.poll.stop.assert_called_once()
+        win._import_ingame_graphics.assert_called_once_with()
 
     def test_closing_does_not_restart_the_game(self):
         win, session = self.run_poll(True, closing=True)

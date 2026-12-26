@@ -1,3 +1,4 @@
+#ifdef __APPLE__
 #include "macos_test_gamepad.h"
 
 #include <SDL3/SDL.h>
@@ -106,3 +107,4 @@ void MacTestGamepad::Update() {
 }
 
 }  // namespace forza
+#endif  // __APPLE__

@@ -308,6 +308,22 @@ extern "C" REX_FUNC(__imp__VdSwap) {
         std::this_thread::sleep_for(std::chrono::milliseconds(st.ms));
       }
   }
+  // Testing (#582): FORZA_TEST_SWAP_DELAY_MS="ms[:s]" holds every swap for ms, from s seconds
+  // after the first swap on (default 0), as integrated graphics with frames of 250-440 ms do.
+  {
+    struct Delay { int ms; double from; };
+    static const Delay delay = [] {
+      Delay d{0, 0};
+      if (const char* v = std::getenv("FORZA_TEST_SWAP_DELAY_MS")) {
+        d.ms = std::max(0, std::atoi(v));
+        if (const char* colon = std::strchr(v, ':')) d.from = std::atof(colon + 1);
+        if (d.ms) REXLOG_WARN("FORZA_TEST_SWAP_DELAY_MS: every swap held {} ms from t={:.0f}s", d.ms, d.from);
+      }
+      return d;
+    }();
+    if (delay.ms && elapsed >= delay.from)
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay.ms));
+  }
   forza::perf::OnGuestFrame();
   forza::ultrawide::Frame();
   forza::frame_time::OnGuestSwap();

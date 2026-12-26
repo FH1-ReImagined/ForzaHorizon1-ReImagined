@@ -594,6 +594,16 @@ class Notices(unittest.TestCase):
         self.assertFalse(self.win.setup.fan_dlc.isHidden())
         self.assertEqual(self.win.setup.msg2.text(), "")
 
+    def test_a_failed_move_names_the_package_as_written(self):
+        from test_plain_text import shown
+        add_fan(self.home)
+        self.refresh()
+        why = "Could not move <b>Fan</b> &amp; pack to Moved: in use"   # the package's file name comes first
+        with patch.object(fan_dlc, "move_out", side_effect=fan_dlc.MoveError(why)), \
+                patch.object(QMessageBox, "warning") as warn:
+            self.win.setup.fan_dlc.move.click()
+        self.assertEqual(shown(warn.call_args[0][2]), why)
+
     def test_setup_shows_the_note_and_the_mismatch_warning(self):
         add_package(self.home, RECARO_SHORT, "Recaro", 3000)
         add_package(self.home, UNKNOWN, "Other", 2999)

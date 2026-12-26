@@ -64,8 +64,9 @@ instructions; both read `extracted/analysis/`.
 
 - ReXGlue SDK nightly 0.10.0.24 (`nightly-20261002-bd833a2a`) at
   `~/rexglue-sdk-nightly/0.10.0.24/linux-amd64`.
-- Patched Xenos GPU plugin, runtime and codegen tool, and the SDK's CMake helpers (the code model
-  of the game's code, #473): `tools/build_rexglue_sdk.sh` builds them
+- Patched Xenos GPU plugin, runtime and codegen tool, the SDK's CMake helpers (the code model
+  of the game's code, #473), and the SDK's headers and `share/rexglue/` (the `rex_app.cpp` and
+  entry point a game compiles, #1195): `tools/build_rexglue_sdk.sh` builds them
   from [ReIGlue](https://github.com/FH1-ReImagined/ReIGlue) (the project's fork of the SDK, at
   the tag the script pins) into this project's own overlay
   `~/rexglue-sdk-patched-forza/0.10.0.24/linux-amd64` from its own clone

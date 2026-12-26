@@ -20,6 +20,9 @@ int main() {
     forza::native_pause_scene::Tick(context, memory.data(), screen);
     forza::native_pause_scene::PartyTick(context, memory.data(), screen);
     forza::native_pause_scene::PartyInput(context, memory.data(), screen, 1);
+    forza::native_pause_scene::PartyDialogResult(memory.data(), screen, 7, 1);
+    assert(!forza::native_pause_scene::SelectWorldPlaylist(context, memory.data(), screen));
+    forza::native_pause_scene::GameLobbyTick(context, memory.data(), screen);
     forza::native_pause_scene::Destroy(context, memory.data(), screen);
     for (bool visible : {false, true}) {
       forza::fh1_map_preview::Update(context, memory.data(), screen, visible);

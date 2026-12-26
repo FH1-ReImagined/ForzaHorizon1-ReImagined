@@ -58,6 +58,41 @@ class PhysicsTriggerTests(unittest.TestCase):
         self.assertIsNone(frame.physics)
         self.assertEqual(amplitudes(frame, self.prefs), (65535, 65535))
 
+    def test_optional_processed_steering(self):
+        data = physics_packet()
+        struct.pack_into('<HH', data, 4, 3, 144)
+        decoder = Decoder(1)
+        for value in (1.01, float('nan'), float('inf')):
+            self.assertIsNone(decoder.decode(data + struct.pack('<f', value)))
+        for value in (-1., -.25, 0., .75, 1.):
+            frame = Decoder(1).decode(data + struct.pack('<f', value))
+            self.assertEqual(frame.processed_steer, value)
+            self.assertEqual(frame.physics, self.sample().physics)
+        struct.pack_into('<I', data, 20, 15)  # Physics unavailable for this car.
+        self.assertIsNone(decoder.decode(data + struct.pack('<f', 0.)).processed_steer)
+        self.assertIsNone(self.sample().processed_steer)
+
+    def test_quiet_driving_does_not_enable_haptics(self):
+        data = physics_packet() + struct.pack('<f', -.5)
+        struct.pack_into('<HH', data, 4, 4, len(data))
+        struct.pack_into('<I', data, 20, 63)
+        struct.pack_into('<I', data, 36, 0)  # Previous rumble expired.
+        frame = Decoder(1).decode(data)
+        self.assertTrue(frame.simulation_driving)
+        self.assertFalse(frame.active)
+        self.assertEqual(frame.processed_steer, -.5)
+        self.assertEqual(amplitudes(frame, self.prefs), (0, 0))
+
+        for missing in (1, 2, 16):
+            struct.pack_into('<I', data, 20, 63 ^ missing)
+            self.assertIsNone(Decoder(1).decode(data))
+        struct.pack_into('<I', data, 20, 31)  # Confirmed pause with valid physics and pad.
+        self.assertFalse(Decoder(1).decode(data).simulation_driving)
+        struct.pack_into('<H', data, 4, 3)
+        self.assertIsNone(Decoder(1).decode(data).simulation_driving)
+        struct.pack_into('<I', data, 20, 63)
+        self.assertIsNone(Decoder(1).decode(data))  # v3 reserves this bit.
+
 
 if __name__ == '__main__':
     unittest.main()

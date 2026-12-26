@@ -38,7 +38,30 @@ function CheckSeed([bool]$online) {
         "install_options.json says online_features $online ($(if ($choice) { $choice | ConvertTo-Json -Compress } else { 'missing' }))"
 }
 
+$runtimeKey = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+function RuntimeVersion {
+    $k = Get-ItemProperty -LiteralPath $runtimeKey -ErrorAction SilentlyContinue
+    if ($k -and $k.Installed -eq 1 -and $null -ne $k.Major) { return [version]"$($k.Major).$($k.Minor).$($k.Bld)" }
+    return $null
+}
+$runtimeBefore = RuntimeVersion
 Install @()
+# The Microsoft VC++ runtime (#1028): Setup installs the bundled one when the PC's is missing or older than the
+# game's floor (pins.py VC_RUNTIME_FLOOR), so after Setup it is at least the floor.
+$pin = (python -c "import sys; sys.path.insert(0, sys.argv[1]); from forza_launcher import pins; print(pins.VC_REDIST_VERSION, '%d.%d' % pins.VC_RUNTIME_FLOOR)" (Split-Path -Parent $PSScriptRoot) | Out-String).Trim()
+$bundled, $floor = $pin -split ' '
+$runtimeAfter = RuntimeVersion
+$ranRedist = (Test-Path $log) -and [bool](Select-String -LiteralPath $log -Pattern 'vc_redist\.x64\.exe' -Quiet)
+Write-Host "info  VC++ runtime before Setup: $runtimeBefore, after: $runtimeAfter, bundled: $bundled, floor: $floor, Setup ran it: $ranRedist"
+$pinOk = $bundled -match '^\d+\.\d+\.\d+\.\d+$' -and $floor -match '^\d+\.\d+$'
+Check $pinOk "pins.py gives the bundled runtime version and the floor ('$pin')"
+if ($pinOk) {
+    Check ($null -ne $runtimeAfter -and $runtimeAfter -ge [version]$floor) `
+        "VC++ runtime at least the floor $floor after Setup (was $runtimeBefore, now $runtimeAfter)"
+    if ($null -ne $runtimeBefore -and $runtimeBefore -ge [version]$floor) {
+        Check (-not $ranRedist) "no runtime step on a PC already at $runtimeBefore (floor $floor)"
+    }
+}
 $exe = Join-Path $app "forza-launcher.exe"
 Check (Test-Path $exe) "forza-launcher.exe in $app"
 Check (Test-Path (Join-Path $app "licenses\PRIVACY.txt")) "privacy policy installed (the installer's Privacy policy page)"
@@ -90,13 +113,25 @@ if (Test-Path $exe) {
     Check (($LASTEXITCODE -le 1) -and $d.Trim() -ne "") "--dry-run runs and prints something (exit $LASTEXITCODE)"
 }
 
+# The SDL folder holds SDL2.dll only (#354). The first install above also ran [InstallDelete] with no folder yet.
+$sdlDir = Join-Path $app "_internal\sdl2dll\dll"
+$sdlFiles = @(Get-ChildItem -LiteralPath $sdlDir -File -ErrorAction SilentlyContinue | ForEach-Object Name)
+Check ($sdlFiles.Count -eq 1 -and $sdlFiles[0] -eq 'SDL2.dll') "SDL folder holds SDL2.dll only ($($sdlFiles -join ', '))"
+# What an update from 0.5.0 finds there: the old SDL2_image and SDL2_mixer DLLs (dummies), which Setup removes.
+$oldSdl = @("SDL2_image.dll", "SDL2_mixer.dll") | ForEach-Object { Join-Path $sdlDir $_ }
+New-Item -ItemType Directory -Force -Path $sdlDir | Out-Null
+foreach ($f in $oldSdl) { Set-Content -LiteralPath $f -Value "old" }
+
 # An update with the option unticked: the launcher turns the online features off once.
 Install @("/ONLINE=no")
 CheckSeed $false
 Check (Test-Path $exe) "forza-launcher.exe still in $app after the second install"
+foreach ($f in $oldSdl) { Check (-not (Test-Path -LiteralPath $f)) "$(Split-Path -Leaf $f) of an older version removed by the update" }
+Check (Test-Path -LiteralPath (Join-Path $sdlDir "SDL2.dll")) "SDL2.dll in place after the update"
 
 $unins = Join-Path $app "unins000.exe"
 Check (Test-Path $unins) "uninstaller present"
+Check (Test-Path (Join-Path $app "unins000.dat")) "uninstaller data present (a copy installed by Setup is never managed)"
 if (Test-Path $unins) {
     $u = Start-Process $unins -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
     Check ($u.ExitCode -eq 0) "uninstaller exit code 0 (was $($u.ExitCode))"

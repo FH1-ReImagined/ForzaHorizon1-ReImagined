@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include "input_wheel_merge.h"
 
 namespace forza::input {
 
@@ -15,15 +16,7 @@ struct PadState {
   void Merge(const PadState& other) {
     buttons |= other.buttons;
     for (int i = 0; i < 2; ++i) triggers[i] = std::max(triggers[i], other.triggers[i]);
-    for (int i = 0; i < 4; i += 2) {
-      // (-32768, -32768) has squared length 2^31.
-      const int64_t x = other.sticks[i], y = other.sticks[i + 1];
-      const int64_t current_x = sticks[i], current_y = sticks[i + 1];
-      if (x * x + y * y > current_x * current_x + current_y * current_y) {
-        sticks[i] = other.sticks[i];
-        sticks[i + 1] = other.sticks[i + 1];
-      }
-    }
+    forza::input_wheel::MergeSticks(sticks, other.sticks);
   }
 };
 

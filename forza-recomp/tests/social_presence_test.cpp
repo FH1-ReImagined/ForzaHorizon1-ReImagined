@@ -18,6 +18,15 @@ int main(){
   assert(!InteractiveSession(0x4,42)); // Stats-only session is not a playable party.
   assert(JoinState(0x23)==0x13);
   assert(JoinState(0x823)==0x113);
+  assert(CanInvite(0x2D, 42, false, 8, 0, 1, 0));  // TU4 private custom circuit lobby
+  assert(CanInvite(0x823, 42, false, 8, 0, 1, 0)); // friends-only presence party
+  assert(CanInvite(0x22C, 42, false, 0, 4, 0, 1)); // invited guest, presence join disabled
+  assert(!CanInvite(0x12D, 42, false, 8, 0, 1, 0)); // explicit invites disabled
+  assert(CanInvite(0x42D, 42, false, 8, 0, 1, 0)); // pre-race invite
+  assert(!CanInvite(0x42D, 42, true, 8, 0, 1, 0)); // join-in-progress disabled
+  assert(!CanInvite(0x2D, 42, false, 8, 0, 8, 0)); // full
+  assert(!CanInvite(0x702, 0, false, 8, 0, 0, 0)); // offline bookkeeping
+  assert(!CanInvite(4, 42, false, 8, 0, 0, 0)); // stats-only
   assert(!JoinState(0x2D) && !JoinState(0x2C));
   assert(!JoinState(0x223) && !JoinState(0x22D));
   assert(!JoinState(0x423) && !JoinState(0xC23)); // No join in progress.
