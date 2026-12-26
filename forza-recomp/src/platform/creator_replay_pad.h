@@ -1,4 +1,5 @@
 #pragma once
+#include "drone_camera.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -43,6 +44,15 @@ class ReplayPad {
 
   bool Suspended() const { return suspended_.load(); }
 
+  // Keyboard events and camera views can each be the first call after a
+  // whole pause. Let each reader discard its own previous input once.
+  bool ResumedSince(uint32_t& observed) const {
+    const auto current = resumes_.load();
+    if (observed == current) return false;
+    observed = current;
+    return true;
+  }
+
   // Driving triggers remain the driver's. Consume the camera sticks and replay
   // buttons before FH1 sees them. A held dismiss button must not leak on exit.
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
@@ -77,7 +87,11 @@ class ReplayPad {
   void UpdateRoute() {
     const bool suspended = world_paused_ || pause_menu_.load() != 0;
     const bool active = capture_.load() && !suspended;
-    suspended_ = suspended;
+    if (suspended != suspended_) {
+      if (suspended) drone::Pad().Clear();
+      else ++resumes_;
+      suspended_ = suspended;
+    }
     // Route passes new menu input through, but masks held replay buttons until release.
     if (active == active_.load()) return;
     first_ = true;
@@ -88,6 +102,7 @@ class ReplayPad {
   std::mutex mutex_;
   std::atomic<bool> capture_{false};
   std::atomic<bool> suspended_{false};
+  std::atomic<uint32_t> resumes_{0};
   std::atomic<bool> active_{false};
   std::atomic<uint16_t> held_{0};
   bool world_paused_ = false;

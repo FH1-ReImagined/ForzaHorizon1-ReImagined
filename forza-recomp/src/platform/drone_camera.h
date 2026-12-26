@@ -40,13 +40,33 @@ class CameraPad {
     mode_.store(mode, std::memory_order_relaxed);
     if (mode == Mode::Off) Clear();
   }
-  void Clear() { sample_.store(0, std::memory_order_relaxed); }
+  void Clear() {
+    // A whole pause can pass between two pad reads.
+    const auto sample = sample_.exchange(0, std::memory_order_relaxed);
+    if ((sample & kBothSticks) == kBothSticks)
+      blocked_.store(true, std::memory_order_relaxed);
+  }
+
+  // While a menu, VR or gameplay owns the pad, remember only whether the
+  // chord must be released before the next camera toggle.
+  void ObserveInactive(uint16_t buttons) {
+    const bool held = (buttons & kBothSticks) == kBothSticks;
+    if (held != blocked_.load(std::memory_order_relaxed))
+      blocked_.store(held, std::memory_order_relaxed);
+    if (sample_.load(std::memory_order_relaxed)) sample_.store(0, std::memory_order_relaxed);
+  }
 
   // Called after prompts and before gameplay. Leave Back, Start, steering
   // and triggers alone. A single stick click is still a normal game input.
   void Route(uint16_t& buttons, int16_t (&sticks)[4]) {
     const auto mode = mode_.load(std::memory_order_relaxed);
     if (mode == Mode::Off) return;
+    if (blocked_.load(std::memory_order_relaxed)) {
+      if ((buttons & kBothSticks) == kBothSticks)
+        buttons &= ~kBothSticks;
+      else
+        blocked_.store(false, std::memory_order_relaxed);
+    }
     const bool toggle = (buttons & kBothSticks) == kBothSticks;
     if (toggle) buttons &= ~kBothSticks;
     Store(buttons, sticks, toggle ? kBothSticks : 0, mode == Mode::Detached || toggle);
@@ -95,6 +115,7 @@ class CameraPad {
 
   static constexpr uint16_t kBothSticks = 0xc0, kRightStick = 0x80;
   std::atomic<Mode> mode_{Mode::Off};
+  std::atomic<bool> blocked_{false};
   // Only the button mask and right stick cross threads. A full 12-byte pad
   // would require a separate atomic runtime on Linux.
   std::atomic<uint64_t> sample_{0};

@@ -89,6 +89,14 @@ int main() {
   SetReplayWorld(0);
   assert(!CanOpenFromPause());
   ReplayPad pad;
+  // A menu can open and close between keyboard polls, with no replay active.
+  uint32_t keyboard = 0, camera = 0;
+  assert(!pad.ResumedSince(camera));
+  pad.BindPauseMenu(9);
+  pad.UnbindPauseMenu(9);
+  pad.SetWorldPaused(false);
+  assert(pad.ResumedSince(keyboard) && !pad.ResumedSince(keyboard));
+  assert(pad.ResumedSince(camera) && !pad.ResumedSince(camera));
   uint16_t b = 0x1000;
   int16_t sticks[4] = {4000,0,20000,0};
   pad.Capture(true);
@@ -126,7 +134,10 @@ int main() {
   pad.UnbindPauseMenu(10);  // Teardown of an older screen must leave the bound screen alone.
   b = 0x2000; pad.Route(b, sticks);
   assert(pad.Suspended() && b == 0x2000);
+  assert(!pad.ResumedSince(camera));
   pad.UnbindPauseMenu(20);
+  assert(pad.ResumedSince(camera) && !pad.ResumedSince(camera));
+  assert(pad.ResumedSince(keyboard));
   b = 0x2000; pad.Route(b, sticks);
   assert(!pad.Suspended() && b == 0 && !pad.Poll().pressed && sticks[0] == 0);
   b = 0; pad.Route(b, sticks);

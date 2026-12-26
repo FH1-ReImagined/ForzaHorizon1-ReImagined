@@ -213,6 +213,16 @@ int main() {
   forza::replay::ReplayController().UnbindPauseMenu(20);
   submit();
   CHECK(route(0x20) == 0x20);  // Back still opens the map.
+  // The first fresh click after dismissal can precede the first live view.
+  auto& controller = forza::replay::ReplayController();
+  controller.BindPauseMenu(11);
+  submit();
+  controller.UnbindPauseMenu(11);
+  CHECK(route(chord) == 0);
+  submit();
+  // A second pause between views cannot turn this held click into another one.
+  controller.BindPauseMenu(12);
+  controller.UnbindPauseMenu(12);
   CHECK(route(chord) == 0);
   submit();
   CHECK(route(movement | 0x30) == 0x30);
