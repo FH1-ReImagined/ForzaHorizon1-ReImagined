@@ -37,6 +37,7 @@ import subprocess
 import tempfile
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from . import TITLE_ID, __version__, cleanenv, paths
@@ -481,7 +482,13 @@ def _vulkan_request(plan):
 def vulkan_play(plan):
     """The stamp and explicit device confirmed by this Play. Keep only in memory for this launcher."""
     from .game import log_is_current, log_path_of
-    if (getattr(plan, "vr", False) or not uses_vulkan(plan) or not _cache_on(plan, DRIVER_SETTING)
+    if getattr(plan, "vr", False):
+        return None
+    if getattr(plan, "relaunch_toml", None) is not None:
+        if not plan.relaunch_toml:
+            return None   # no reliable request for the restarted process
+        plan = replace(plan, toml_text=plan.relaunch_toml)
+    if (not uses_vulkan(plan) or not _cache_on(plan, DRIVER_SETTING)
             or _setting(plan, "vr_mode") not in (None, "", "off")):
         return None
     request = _vulkan_request(plan)

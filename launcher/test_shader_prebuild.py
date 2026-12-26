@@ -564,6 +564,31 @@ class OfferAgainTests(unittest.TestCase):
             f.write("\n")
         self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
 
+    def test_relaunch_confirms_the_request_at_restart_even_if_toml_changes_again(self):
+        from forza_launcher import game
+        fake = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
+        plan = game.LaunchPlan(None, fake.cwd, fake.argv, {}, [], fake.cwd / "forza.toml", "vulkan_device = 1\n")
+        shader_prebuild.write_stamp(plan, {}, {})
+        session = game.Session(plan, log=lambda line: None)
+        log = game.log_path_of(plan)
+        selected = "Vulkan device in use: {}: NVIDIA (vendor 0x10DE, device 0x28A0, discrete, API 1.3.0)\n"
+        plan.toml_path.write_text("vulkan_device = 2\n")
+        with mock.patch.object(game.subprocess, "Popen"):
+            self.assertTrue(session.relaunch())
+        plan.toml_path.write_text(plan.toml_text)   # changed again after the second process started
+        log.write_text(selected.format(1))         # fallback to the original index
+        self.assertIsNone(shader_prebuild.vulkan_play(plan))
+        log.write_text(selected.format(2))
+        play = shader_prebuild.vulkan_play(plan)
+        self.assertEqual(play[2]["vulkan_device"], "2")
+        self.assertEqual(plan.toml_text, "vulkan_device = 1\n")
+        # Another restart cannot use either earlier request when the file is unavailable.
+        plan.toml_path.unlink()
+        with mock.patch.object(game.subprocess, "Popen"):
+            self.assertTrue(session.relaunch())
+        log.write_text(selected.format(2))
+        self.assertIsNone(shader_prebuild.vulkan_play(plan))
+
     def test_last_play_checks_the_new_card_in_each_store_without_reusing_the_old_uuid(self):
         from forza_launcher import game
         plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true",
