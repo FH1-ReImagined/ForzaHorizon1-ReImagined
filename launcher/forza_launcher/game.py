@@ -326,6 +326,7 @@ class LaunchPlan:
     haptics_settings: dict = field(default_factory=dict)
     save_profile: object = None
     log_before_start: tuple | None = None  # identify a leftover log if this process never writes one
+    relaunched: bool = field(default=False, init=False)  # the original TOML may no longer describe this start
     roll_before_start: tuple | None = None  # the same for its roll (forza.1.log, session_roll)
     # the track folder of the circuit or world this start drives on (#648), "" for Colorado: the
     # game names its state in the save by it (save_editor.trim_circuit_states). Both FH2 worlds'
@@ -968,14 +969,15 @@ def session_start(plan, path) -> int:
     When the last log could not be moved aside, the session is added to its end: it begins at the file's size
     before the start (log_before_start), and prepare_log keeps the bytes just before that (log_kept_end). The
     offset counts only for that same file (device and inode as before), at least that large, and with those
-    bytes still in place. In every other case this is 0, the whole file, as before #1191: the log was moved
+    bytes still in place if readable at startup. When a lock denied that read (b""), skip the old size
+    to exclude any previous clean close or fault. In other cases this is 0: the log was moved
     (log_before_start None, the file is new), no plan or a plan that never ran prepare_log, `path` missing,
     another file (a roll replaced it), a file that became smaller (truncated) or that was written again.
     The game renames forza.log to forza.1.log when it reaches the size limit, so a kept file that rolled is
     the roll now, with the same identity; its offset then counts there."""
     before = getattr(plan, "log_before_start", None)
     end = getattr(plan, "log_kept_end", None)
-    if not isinstance(end, bytes) or not end or path is None:
+    if not isinstance(end, bytes) or path is None:
         return 0
     now = _file_signature(Path(path))
     try:
@@ -986,7 +988,7 @@ def session_start(plan, path) -> int:
         return 0
     if not len(end) <= size <= now[2]:
         return 0
-    return size if _end_bytes(path, size, len(end)) == end else 0
+    return size if not end or _end_bytes(path, size, len(end)) == end else 0
 
 
 def prepare_log(plan, note=print):
@@ -997,7 +999,8 @@ def prepare_log(plan, note=print):
     plan.roll_before_start = _roll_signature(plan)
     # A log that is still there was kept (#1191): its end tells it apart from a file written again.
     before = plan.log_before_start
-    plan.log_kept_end = _end_bytes(log_path_of(plan), before[2]) if before is not None and before[2] else None
+    # A nonempty file that refused the read (b"") is distinct from no recorded boundary (None).
+    plan.log_kept_end = (_end_bytes(log_path_of(plan), before[2]) or b"") if before and before[2] else None
 
 
 # Log lines at error level that the game writes in normal play (missing sound banks, audio frames the
@@ -1112,6 +1115,7 @@ class DeviceLoss:
     lines: tuple      # the log lines that say it: the renderer's own line (if any), then DEVICE_LOST_LINE
     api: str | None   # DIRECT3D12, VULKAN or None (not in the log, and the caller did not know the renderer)
     detail: str       # "HRESULT 0x887A0005 DEVICE_REMOVED", "VK_ERROR_DEVICE_LOST" or "" (the log does not say)
+    vendor: str = ""  # the card the provider opened, when unambiguous
 
     def title(self) -> str:
         """For the crash report: "Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)"."""
@@ -1119,16 +1123,69 @@ class DeviceLoss:
         return DEVICE_LOST_LINE + (f" ({detail})" if detail else "")
 
 
-def device_loss(tail, renderer=None):
+# The SDK's providers also list other adapters. Only their selection messages corroborate
+# a generic loss (d3d12_provider.cpp uses REXGPU_INFO, vulkan_provider.cpp uses REXLOG_INFO).
+_INFO = r"(?:\[[\d:. -]+\] )?\[info\] "
+_DEVICE = r" in use: \d+: (\S.*) \(vendor 0x([\da-fA-F]{4,8}), device 0x[\da-fA-F]{4,8}"
+_DXGI = re.compile(_INFO + r"\[gpu\] (?:\[t\d+\] )?(DXGI adapter" + _DEVICE + r"\))")
+_VK = re.compile(_INFO + r"\[core\] (?:\[t\d+\] )?(Vulkan device" + _DEVICE +
+                 r", (?:discrete|integrated|virtual|software|other), API \d+\.\d+\.\d+\))")
+
+
+@dataclass(frozen=True)
+class DeviceInUse:
+    api: str
+    description: str  # includes index and device ID, without the timestamp or thread
+    name: str
+    vendor: str
+
+
+def device_in_use(line) -> DeviceInUse | None:
+    if " in use: " in line:
+        for api, pattern in ((DIRECT3D12, _DXGI), (VULKAN, _VK)):
+            match = pattern.fullmatch(line)
+            if match:
+                return DeviceInUse(api, match[1], match[2], gpu.vendor_from_pci_id(int(match[3], 16)))
+    return None
+
+
+def _loss_device(startup, tail, fallback):
+    seen = set()
+    for lines in (startup.splitlines(), tail):
+        for line in lines:
+            if _is_error_line(line):
+                message = _log_message(line)
+                if message.startswith(DEVICE_LOST_LINE) or _VULKAN_LOSS.match(message):
+                    break
+                # DXGI logs the selection before D3D12CreateDevice. A failed setup proves nothing.
+                if message.startswith(("Failed to create a Direct3D 12 feature level 11_0 device",
+                                       "Graphics presentation setup failed", "Unable to create graphics provider",
+                                       "Unable to create presenter")):
+                    return None, ""
+            selected = device_in_use(line)
+            if selected is not None:
+                seen.add(selected)  # startup and tail can overlap
+    if not seen:
+        return fallback, ""
+    if len(seen) != 1:
+        return None, ""
+    selected = seen.pop()
+    return selected.api, selected.vendor
+
+
+def device_loss(tail, renderer=None, *, startup=""):
     """The graphics device loss this log tail ends with, or None. renderer (DIRECT3D12 or VULKAN, from the
     launch's settings: plan_renderer) names the API when the log lines do not."""
     errors = [ln.strip() for ln in tail if _is_error_line(ln)]
-    find = lambda pattern: next((ln for ln in errors if pattern.search(_log_message(ln))), None)
+    find = lambda pattern: next((ln for ln in errors if pattern.match(_log_message(ln))), None)
     lost = next((ln for ln in errors if _log_message(ln).startswith(DEVICE_LOST_LINE)), None)
     d3d12, vulkan = find(_D3D12_REMOVED), find(_VULKAN_LOSS)
     submit = find(_VULKAN_SUBMIT_FAILED) if lost is not None else None
     if lost is None and d3d12 is None and vulkan is None:
         return None
+    if d3d12 is not None and vulkan is not None:
+        return DeviceLoss(tuple(ln for ln in (d3d12, vulkan, lost) if ln is not None), None, "")
+    selected, vendor = _loss_device(startup, tail, renderer)
     if d3d12 is not None:
         m = _D3D12_REMOVED.search(_log_message(d3d12))
         api, detail, cause = DIRECT3D12, " ".join(filter(None, ("HRESULT " + m[1], m[2]))), d3d12
@@ -1137,8 +1194,9 @@ def device_loss(tail, renderer=None):
     elif submit is not None:
         api, detail, cause = VULKAN, "", submit
     else:
-        api, detail, cause = renderer, "", None
-    return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail)
+        api, detail, cause = selected, "", None
+    return DeviceLoss(tuple(ln for ln in (cause, lost) if ln is not None), api, detail,
+                      vendor if selected == api else "")
 
 
 _PLAN_KEYS = ("gpu_backend", "gpu_plugin", "gpu_vendor", "gpu_device_lost_setup_breadcrumbs")
@@ -1146,8 +1204,8 @@ _LATE_BOOLEANS = ("gpu_device_lost_setup_breadcrumbs",)   # defined in the GPU p
 
 
 def plan_settings(plan) -> dict:
-    """The few settings a stop's explanation reads, as the game got them: forza.toml, then the command line."""
-    text = getattr(plan, "toml_text", "")
+    """The stop explanation's settings from forza.toml and the command line. Only the arguments survive a restart."""
+    text = "" if getattr(plan, "relaunched", False) else getattr(plan, "toml_text", "")
     try:
         settings = {k: v for k, v in flatten(parse_toml(text)).items() if k in _PLAN_KEYS} \
             if isinstance(text, str) else {}
@@ -1193,13 +1251,41 @@ DEVICE_LOSS_VULKAN_SETTING = (" On an AMD graphics card, Settings > Advanced > L
                               "adds more about the next reset to the log.")
 
 
+def session_evidence(log, roll, starts, tail, *, loss_only=False):
+    """Include the current session's rolled tail and startup for Play and the crash report."""
+    if roll is not None and len(tail) < 200:
+        try:
+            tail = read_log_tail(roll, 200 - len(tail), start=starts[roll]) + tail
+        except OSError:
+            pass
+    first = roll or log
+    if first is not None and (not loss_only or any(
+            DEVICE_LOST_LINE in line or (_is_error_line(line) and _VULKAN_LOSS.match(_log_message(line)))
+            for line in tail)):
+        try:
+            with first.open("rb") as f:
+                f.seek(starts[first])
+                return tail, f.read(32768).decode("utf-8", errors="replace")
+        except OSError:
+            pass
+    return tail, ""
+
+
+def session_device_loss(plan, tail, startup, settings):
+    # A restart reads forza.toml again. Only the new process's own log can confirm its renderer.
+    fallback = None if getattr(plan, "relaunched", False) else plan_renderer(settings)
+    return device_loss(tail, fallback, startup=startup)
+
+
 def device_loss_summary(loss, code, settings=None):
     """The Play page's text. The Detailed GPU reset report sentence is for a Vulkan loss only, and not when the
-    setting was on already or the launch chose an NVIDIA or Intel card (--gpu_vendor, gpu_vendor_arg)."""
+    setting was on already or the game chose an NVIDIA or Intel card."""
     settings = settings or {}
     lines = "\n".join(loss.lines)
+    # An explicit vulkan_device suppresses --gpu_vendor, and automatic selection can fall back to another card.
+    vendor = loss.vendor or str(settings.get("gpu_vendor", "")).lower()
     ask = loss.api == VULKAN and not _on(settings.get("gpu_device_lost_setup_breadcrumbs", False)) \
-        and str(settings.get("gpu_vendor", "")).lower() not in ("nvidia", "intel")
+        and vendor not in (gpu.NVIDIA, gpu.INTEL)
     help_line = DEVICE_LOSS_SEND + (DEVICE_LOSS_VULKAN_SETTING if ask else "")
     return f"The game stopped (exit code {code}). {DEVICE_LOSS_TEXT}\nIn the log:\n{lines}\n{help_line}"
 
@@ -1286,14 +1372,19 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
     tail = _log_tail(plan)
     errors = last_errors(tail)
     if code == FATAL_ERROR_EXIT_CODE:
-        text = (f"The game stopped with an internal fatal error (exit code {code}). "
-                "Details were written to forza.log.")
+        text = f"The game stopped with an internal fatal error (exit code {code})."
         if errors:
-            text += "\nLast errors in the log:\n" + "\n".join(errors)
-        text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
+            text += " Details were written to forza.log.\nLast errors in the log:\n" + "\n".join(errors)
+        if tail:
+            text += f"\nLog: {log}"
         return text
     settings = plan_settings(plan)
-    loss = device_loss(tail, plan_renderer(settings))
+    loss_tail, startup = tail, ""
+    if log is not None and log_is_current(plan):
+        roll = session_roll(plan)
+        starts = {p: session_start(plan, p) for p in (log, roll) if p is not None}
+        loss_tail, startup = session_evidence(log, roll, starts, tail, loss_only=True)
+    loss = session_device_loss(plan, loss_tail, startup, settings)
     if loss is not None:
         text = device_loss_summary(loss, code, settings)
         text += f"\nLog: {log}" if log is not None else "\nOpen the log folder: forza.log has the details."
@@ -1444,6 +1535,7 @@ class Session:
 
     def _start_game(self, extra):
         plan = self.plan
+        plan.relaunched = bool(extra.get("FORZA_RELAUNCHED"))
         self._acquire_save_lease()
         prepare_log(plan, lambda text: (self.log(text), paths.log_error(text)))
         from .shader_warmup import Monitor

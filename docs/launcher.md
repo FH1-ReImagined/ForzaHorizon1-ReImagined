@@ -700,20 +700,33 @@ file to `forza.1.log`; once nothing else has it open that works, and the point c
 `forza.1.log`. While the older game still holds it the rename fails and the game empties
 `forza.log` in place instead; the session's earlier lines are then lost, and the file is read
 from its start. A file that became smaller, another file, or one whose bytes before that point
-changed is read from its start. When a kept part is skipped, the report's "Full log" part also
-says which file still holds the session before and at which byte this one starts. If startup fails before writing a
-new log, the previous run's log is excluded from both crash classification and the report. The report ends with which files to attach.
+changed is read from its start. If the lock also blocked reading those bytes before launch, the
+launcher skips the old size in that same file while it remains at least that large. A rewrite in
+place could then hide some new lines. When a kept part is skipped, the report's "Full log" part also
+says which file still holds the session before and at which byte this one starts. Share only this
+session's part of that file. If the report found this session's output in `forza.1.log`, attach that
+file and include `forza.log` if it has later output. If startup fails before writing a
+new log, the previous run's log is excluded from both crash classification and the report. The report
+lists files to attach only when it found output from this session. If the game stops with an internal
+fatal error (exit code 77), Play and the report can identify the stop even when logging is off.
+The report uses the game's fatal stop line when present in the current tail. Otherwise it names
+exit 77. Other errors, including GPU failures, remain in the log tail for review.
 A stop the abort handler ends ("Aborted (signal 22)" on Windows, 6 on Linux) is titled by the critical
 line logged just before it, when there is one (a `[FATAL]` line, for example). After a graphics device loss
 (#1189: the game logs `Graphics device lost` and stops) the Play page says that the graphics driver reset or
 removed the graphics device, shows the renderer's line (Direct3D 12's `D3D12 device removed: HRESULT ...`,
 Vulkan's `VK_ERROR_DEVICE_LOST` lines, or its failed-submission line when the device-lost line follows it)
 and the device-lost line, and says to send forza.log; on Vulkan it also names Settings > Advanced > Log >
-**Detailed GPU reset report** (AMD only), unless that setting was on or the launch chose an NVIDIA or Intel
-card. The report's title is "Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
-"(VK_ERROR_DEVICE_LOST)"; when the log does not say the result, it names the renderer the game started with
-("(Vulkan)", "(Direct3D 12)"; on Windows only `gpu_backend = "vulkan"` or no `gpu_backend` is Vulkan, since the
-stock plugin starts Direct3D 12 for any other value). Its Fault holds the same lines, and its graphics card
+**Detailed GPU reset report** (AMD only), unless that setting was on or the game chose an NVIDIA or Intel
+card. Play uses the vendor ID from a single Vulkan selection when available, falling back to the launch
+preference. The report includes the Vulkan selection in **Graphics device from log**. Its title is
+"Crash: Graphics device lost (HRESULT 0x887A0005 DEVICE_REMOVED)" or
+"(VK_ERROR_DEVICE_LOST)". For a generic loss, Play and the report look for a single device selection in
+this session's startup and tail. Conflicting selections leave the API unnamed. Without a selection, the
+original launch can fall back to its planned renderer. After a launcher restart of the game (exit 75),
+the report labels the settings as the initial launch's. They omit environment overrides and the game
+can read a changed `forza.toml` on restart, so only the new process's log can name its renderer.
+The report's Fault holds the same lines, and its graphics card
 line shows the card's name only, or the vendor ("NVIDIA graphics") when Windows gave only a device id. ReGPU logs its device loss to its own `regpu.log`, not forza.log, so the
 launcher does not see it. Tests: `launcher/test_device_loss.py`.
 

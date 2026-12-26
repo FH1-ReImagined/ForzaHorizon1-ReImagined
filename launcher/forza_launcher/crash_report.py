@@ -28,13 +28,14 @@ SETTING_KEYS = (
     "forza_native_pause",
 )
 MAX_ISSUE_URL = 7500
-# What to attach (#609): forza.log holds this session only; the launcher keeps the one before.
-LOG_FILES_NOTE = ("Attach `forza.log` from **Play > Open log folder**: it holds this session only. "
-                  "`forza.previous.log` is the session before it (attach it too if the problem "
-                  "started there); `forza.1.log` is the start of a session that reached 50 MB.")
+# A kept log can contain two sessions. Its previous session was never moved to forza.previous.log.
+LOG_FILES_NOTE = "Attach this session's part of `forza.log` from **Play > Open log folder**."
+ROLLED_LOG_NOTE = ("Attach this session's part of `forza.1.log` from **Play > Open log folder**. "
+                   "Include `forza.log` if it contains later output.")
+PREVIOUS_LOG_NOTE = " If the problem started in the previous session, include `forza.previous.log` if available."
 
 
-# Added under LOG_FILES_NOTE for a log the launcher could not move aside (game.session_start, #1191).
+# Added for a log the launcher could not move aside (game.session_start, #1191).
 KEPT_LOG_NOTE = ("`{name}` also holds the session before (the launcher could not move it aside); "
                  "this session starts at byte {start} of it.")
 
@@ -107,16 +108,10 @@ def launch_context(cfg, plan):
     }
 
 
-# What the game logs once for the card it opened (SDK d3d12_provider.cpp / vulkan_provider.cpp, patch 0054):
-# "DXGI adapter in use: 1: NVIDIA GeForce GTX 1650 Ti (vendor 0x10DE, device 0x1F95)" and
-# "Vulkan device in use: 1: NVIDIA GeForce GTX 1650 Ti (vendor 0x10DE, device 0x1F95, discrete, API 1.3.0)".
-_IN_USE = re.compile(r"(?:DXGI adapter|Vulkan device) in use: \d+: (.+?) \(vendor 0x([0-9A-Fa-f]{4})")
-
-
 UNKNOWN_GPU = "Unknown (add GPU and driver)"
 
 
-def gpu_lines(detected, startup, clean=str):
+def gpu_lines(detected, selected: game.DeviceInUse | None, clean=str):
     """The report's graphics card lines (#1193). `detected` is what the launcher detected (one card, the
     first it found). When the log names the card the game opened (the last such line wins), that is
     "GPU (in use)", and the detection follows as "GPU (launcher detection)" only when it names another card:
@@ -127,14 +122,11 @@ def gpu_lines(detected, startup, clean=str):
     if not name:
         name = f"{gpu.label(vendor)} graphics" if vendor in gpu.LABELS else UNKNOWN_GPU
     old = f"- GPU (launcher detection): {clean(name)}\n"
-    found = _IN_USE.findall(startup)
-    if not found:
-        return old
-    used, vendor_id = gpu.display_name(found[-1][0].strip()), int(found[-1][1], 16)
+    used = gpu.display_name(selected.name) if selected is not None else ""
     if not used:
         return old
     line = f"- GPU (in use): {clean(used)}\n"
-    used_vendor = gpu.vendor_from_pci_id(vendor_id)
+    used_vendor = selected.vendor
     if not vendor:
         # No vendor: the placeholder says nothing; any other name (Steam Deck) shows how the launcher saw the PC.
         return line if name == UNKNOWN_GPU else line + old
@@ -149,6 +141,11 @@ def _message(line):
     return re.sub(r"^(?:\[[^\]\n]*\]\s*)+", "", line).strip()
 
 
+# fault_guard.cpp logs a frame number followed by a module+offset or a bare address.
+# GPU breadcrumbs also contain numbered draws. Keep those in the log tail only.
+_CALL_CHAIN = re.compile(r"#\d+ (?:.+\+)?0x[0-9A-Fa-f]+\b|Guest call chain \(return addresses\):")
+
+
 # The game's abort handler (forza-recomp/src/debug/fault_guard.cpp OnAbort): "Aborted (signal 22)" on
 # Windows, 6 on Linux. A stop that said why first (REX_FATAL's "[FATAL] ..." line, "Graphics device
 # lost") logs that line at critical level right before it.
@@ -158,8 +155,16 @@ ABORT_CAUSE_WINDOW = 20
 
 
 def fault_line(tail, code, clean=str):
-    """The line that says what stopped the game: the last critical or fatal line, but the one before
-    the abort handler's own line when there is one close before it; else the last error line."""
+    """Prefer the game's own stop for exit 77. Otherwise use the last critical or fatal line, the cause
+    just before the abort handler's line, or the last error."""
+    if code == game.FATAL_ERROR_EXIT_CODE:
+        # fatal_error.cpp logs at Critical (Error in older builds). Other threads can log around it.
+        for line in reversed(tail):
+            if "[critical] [core]" in line or "[error] [core]" in line:
+                message = _message(line)
+                if message.startswith("FORZA: game stopped with a fatal error (sub_"):
+                    return clean(message)[:400]
+        return f"Internal fatal error (exit code {code})"
     faults = [(i, ln) for i, ln in enumerate(tail) if any(level in ln for level in ("[critical]", "[fatal]"))]
     if len(faults) > 1 and _ABORT_LINE.match(_message(faults[-1][1])) \
             and not _ABORT_LINE.match(_message(faults[-2][1])) \
@@ -197,46 +202,56 @@ def collect(plan, code, context):
         tail, note = [], "The game wrote no log in this session."
     except OSError:
         tail, note = [], "The game log could not be read."
-    if roll is not None and len(tail) < 200:
-        try:
-            tail = game.read_log_tail(roll, 200 - len(tail), start=starts[roll]) + tail
-        except OSError:
-            pass
     startup = ""
     if not current:
         note = "No new log output was written. The previous run's log has been excluded."
     if log is not None and current:
-        try:
-            first = roll or log
-            with first.open("rb") as f:
-                f.seek(starts[first])
-                startup = f.read(32768).decode("utf-8", errors="replace")
-        except OSError:
-            pass
-    loss = game.device_loss(tail, game.plan_renderer(game.plan_settings(plan)))
+        tail, startup = game.session_evidence(log, roll, starts, tail)
+    loss = None
+    if code != game.FATAL_ERROR_EXIT_CODE:
+        loss = game.session_device_loss(plan, tail, startup, game.plan_settings(plan))
     if loss is not None:
         fault = "\n".join(clean(_message(ln))[:400] for ln in loss.lines) or game.DEVICE_LOST_LINE
         title = "Crash: " + loss.title()
     else:
         fault = fault_line(tail, code, clean)
         title = "Crash: " + fault[:110]
-    chain = [ln for ln in tail if "Guest call chain" in ln or re.search(r"\s#\d+\s", ln)]
-    device = [ln for ln in startup.splitlines() if any(marker in ln.lower() for marker in
-              ("adapter in use", "vulkan device '", "device name:", "driver version:",
-               "driver name:", "physical device:"))]
+    chain = [ln for ln in tail if _CALL_CHAIN.match(_message(ln))]
+    startup_lines = startup.splitlines()
+    device = [ln for ln in startup_lines if any(marker in ln.lower() for marker in
+              ("vulkan device '", "device name:", "driver version:", "driver name:", "physical device:"))]
+    # The provider selection can be the only device line. Startup and tail may overlap.
+    selected = None
+    for line in startup_lines + tail:
+        card = game.device_in_use(line)
+        if card is not None:
+            selected = card
+            if line not in device:
+                device.append(line)
     # PNP IDs from cached detection add no useful information and can contain hardware identifiers; the maker
     # Windows adds after the name says nothing more (gpu.display_name, #1185). A name that was only a device id
     # gives the vendor's label instead (from the id's VEN_ part), never the id.
-    gpu_text = gpu_lines(context["gpu"], startup, clean)
+    gpu_text = gpu_lines(context["gpu"], selected, clean)
     system = " ".join((platform.system(), platform.release(), platform.version(), platform.machine()))
     try:
         version = game.game_version(plan.game)
     except OSError:
         version = "unknown build"
     settings = "\n".join(f"{k} = {v}" for k, v in context["settings"].items()) or "Not available"
+    heading = "Initial launch settings (before restart)" if getattr(plan, "relaunched", False) else "Launch settings"
     # A log the launcher could not move aside (#1191) also holds the session before, first: say where this one
     # starts, so whoever opens the attached file does not read the old session's end as this crash.
-    kept_note = "".join(KEPT_LOG_NOTE.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
+    kept_format = KEPT_LOG_NOTE
+    if getattr(plan, "log_kept_end", None) == b"":
+        kept_format = ("`{name}` was unreadable at launch. This report starts at byte {start} "
+                       "to avoid including the previous session.")
+    kept_note = "".join(kept_format.format(name=clean(p.name), start=n) + "\n" for p, n in starts.items() if n)
+    # A new forza.log can still be empty after a roll. The startup read starts at this session's offset.
+    files_note = ROLLED_LOG_NOTE if roll is not None and startup else LOG_FILES_NOTE
+    if not kept_note:
+        files_note += PREVIOUS_LOG_NOTE
+    # Without output from this session, forza.log may still belong to the previous run.
+    full_log = f"\n## Full log\n{files_note}\n{kept_note}" if tail or startup else ""
     heap_failure = game.heap_failure_summary(tail)
     diagnosis = f"## Internal heap allocation failure\n{heap_failure}\n\n" if heap_failure else ""
     short_read = dlccheck.short_read_summary(tail)
@@ -259,10 +274,9 @@ def collect(plan, code, context):
         f"{diagnosis}"
         f"## Call chain\n```text\n{clean(chr(10).join(chain)) or 'Not recorded'}\n```\n\n"
         f"## Graphics device from log\n```text\n{clean(chr(10).join(device)) or 'Not recorded'}\n```\n\n"
-        f"## Launch settings\n```text\n{clean(settings)}\n```\n\n"
-        f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n\n"
-        f"## Full log\n{LOG_FILES_NOTE}\n"
-        f"{kept_note}"
+        f"## {heading}\n```text\n{clean(settings)}\n```\n\n"
+        f"## Log tail (up to 200 lines / 64 KiB)\n```text\n{clean(chr(10).join(tail)) or note}\n```\n"
+        f"{full_log}"
     )
     return CrashReport(title, body, log)
 

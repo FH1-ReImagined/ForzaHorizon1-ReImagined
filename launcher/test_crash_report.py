@@ -65,6 +65,44 @@ class ReportTests(unittest.TestCase):
         self.assertIn("sub_82CC9750", reason)
         self.assertIn("lr=8255EF60", reason)
 
+    def test_fatal_stop_without_log_does_not_claim_details_were_written(self):
+        reason = game.crash_reason(self.plan, game.FATAL_ERROR_EXIT_CODE)
+        self.assertIn("internal fatal error", reason)
+        self.assertNotIn("Details were written", reason)
+        self.assertNotIn(str(self.log), reason)
+
+    def test_fatal_stop_keeps_its_reason_when_the_tail_has_no_fault(self):
+        # Logging can be off, or only the stack can still fit in the bounded tail.
+        for lines in ("", STACK):
+            with self.subTest(lines=lines):
+                self.log.write_text(lines)
+                report = crash_report.collect(self.plan, game.FATAL_ERROR_EXIT_CODE,
+                                              crash_report.launch_context(self.cfg, self.plan))
+                self.assertEqual(report.title, "Crash: Internal fatal error (exit code 77)")
+                self.assertIn("Internal fatal error (exit code 77)", report.body)
+
+    def test_fatal_stop_names_the_hook_even_with_a_device_loss_in_the_same_tail(self):
+        loss = "[error] [gpu] [t8] Vulkan device lost (threaded submission)"
+        context = crash_report.launch_context(self.cfg, self.plan)
+        for level, hook in (("error", "sub_82CC9750"), ("critical", "sub_82C09F00")):
+            with self.subTest(level=level, hook=hook):
+                message = (f"FORZA: game stopped with a fatal error ({hook}): "
+                           "r3=00000001 r4=00000002 r5=00000003 r6=00000004 lr=8255EF64")
+                self.log.write_text("\n".join((loss, f"[{level}] [core] [t1] {message}", FAULT)))
+                report = crash_report.collect(self.plan, game.FATAL_ERROR_EXIT_CODE, context)
+                self.assertIn(hook, report.title)
+                self.assertIn(message, report.body.split("## Fault\n")[1].split("## Call chain")[0])
+                self.assertIn(loss, report.body)
+                self.assertIn("VK_ERROR_DEVICE_LOST", self.report().title)
+
+    def test_unrelated_errors_cannot_supply_a_missing_fatal_stop_line(self):
+        quoted = "[error] [core] Example: FORZA: game stopped with a fatal error (sub_82CC9750): r3=00000001"
+        self.log.write_text("\n".join((FAULT, quoted, "[critical] [gpu] Graphics device lost")))
+        report = crash_report.collect(self.plan, game.FATAL_ERROR_EXIT_CODE,
+                                      crash_report.launch_context(self.cfg, self.plan))
+        self.assertEqual(report.title, "Crash: Internal fatal error (exit code 77)")
+        self.assertIn(FAULT, report.body)
+
     def test_private_paths_profiles_endpoints_and_secrets_are_removed(self):
         self.cfg.profile.update(xenia_xuid="E000123456789ABC", xenia_content="D:/my-private-content")
         self.cfg.advanced.update(extra_env="PRIVATE_TOKEN=secret-value", extras_toml='private = "secret-value"')
@@ -84,6 +122,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("wrote no log in this session", report.body)
         self.assertIn("Exit code: 134", report.body)
         self.assertIn("Not recorded", report.body)
+        self.assertNotIn(crash_report.LOG_FILES_NOTE, report.body)
 
     def test_custom_scene_dimensions_only_report_effective_values(self):
         self.cfg.settings.update(fh1_native_scene_width=1920, fh1_native_scene_height=1080)
@@ -167,8 +206,10 @@ Authorization: Bearer private-unquoted
         report = self.report()
         self.assertIn("previous run's log has been excluded", report.body)
         self.assertNotIn("0x0AF048B8", report.body)
+        self.assertNotIn(crash_report.LOG_FILES_NOTE, report.body)
         self.log.write_text("New run\n" + FAULT + "\n" + CHAIN)
         self.assertIn("0x0AF048B8", self.report().body)
+        self.assertIn(crash_report.LOG_FILES_NOTE, self.report().body)
 
     def test_issue_link_roundtrips_unicode_and_query_characters(self):
         body = "GPU & settings = test\nsteps: café + 日本語 #fragment"
