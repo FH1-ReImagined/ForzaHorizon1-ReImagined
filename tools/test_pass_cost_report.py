@@ -24,6 +24,7 @@ HEADER = ("window,epoch,frames,split,label,name,class,layer,segments,order,rdr_c
           ",".join("stage_same_" + s for s in STAGES)).split(",")
 SKIP_HEADER = HEADER + ["rec_skipped", "rec_skipped_copies", "rec_skip_ms", "skip_wrong_skipped",
                         "skip_wrong_kept", "skip_switch"]
+GPU_HEADER = "window,t_s,frames,busy_ms,zone,ms_per_frame,intervals_per_frame\n"
 
 
 def row(window, frames, label, name, cls, header=HEADER, **values):
@@ -97,9 +98,70 @@ class ReportTest(unittest.TestCase):
         self.assertLess(text.index("| p4 #0 |"), text.index("| p4 #0 +1 |"))
         self.assertIn("33.3%", text)  # textures unchanged in a third of the track's draws
         self.assertIn("66.7%", text)  # the pipeline in two thirds
-        data = json.load(open(js))
+        with open(js) as f:
+            data = json.load(f)
         self.assertEqual(data["frames"], 120)
         self.assertTrue(all(c["ok"] for c in data["checks"]))
+
+    def test_appended_gpu_windows(self):
+        gpu = self.write("gpu.csv", GPU_HEADER +
+                         "0,1,1,2,pass|p4 #0|track|2|draws,2,1\n" + GPU_HEADER +
+                         "0,1,1,4,pass|p4 #0|track|2|draws,4,1\n")
+        js = os.path.join(self.dir.name, "gpu.json")
+        code, text = run([self.write("pass.csv", ledger()), "--windows", "1-1", "--gpu", gpu,
+                          "--gpu-windows", "0-0", "--check", "--json", js])
+        self.assertEqual(code, 0, text)
+        with open(js) as f:
+            result = json.load(f)
+        self.assertEqual(result["frames"], 60)
+        self.assertEqual(result["gpu"]["p4 #0"]["draws"], 3)
+
+    def test_gpu_weights_and_overlapping_ranges(self):
+        # Each tagged window contributes its frames once across all its labels and kinds.
+        gpu = self.write("gpu.csv", GPU_HEADER +
+                         "0,1,2,5,pass|A|track|2|draws,5,1\n"
+                         "1,2,1,5,pass|A|track|2|draws,2,1\n"
+                         "1,2,1,5,pass|B|up|0|copy,3,1\n" + GPU_HEADER +
+                         "1,1,3,6,pass|A|track|2|draws,6,1\n"
+                         "2,2,2,9,pass|A|track|2|draws,9,1\n"
+                         "3,3,8,1,other,1,1\n" + GPU_HEADER)
+        self.assertEqual(pass_cost_report.read_gpu(gpu), {"A": {"draws": 6}, "B": {"copy": 3 / 8}})
+        self.assertEqual(pass_cost_report.read_gpu(gpu, (1, 1)),
+                         {"A": {"draws": 5}, "B": {"copy": 3 / 4}})
+        self.assertEqual(pass_cost_report.read_gpu(gpu, (2, 2)), {"A": {"draws": 9}})
+        self.assertEqual(pass_cost_report.read_gpu(gpu, (3, 4)), {})
+
+    def test_gpu_only_headers_split_sessions(self):
+        # An out-of-order row for 4 still shares its frames. The next section continues at 6.
+        gpu = self.write("gpu.csv", GPU_HEADER +
+                         "4,1,1,3,pass|A|up|0|draws,1,1\n"
+                         "5,2,1,6,pass|A|up|0|draws,6,1\n"
+                         "4,1,1,3,pass|A|track|2|draws,2,1\n" + GPU_HEADER +
+                         "6,1,1,3,pass|A|up|0|draws,3,1\n" + GPU_HEADER + GPU_HEADER)
+        self.assertEqual(pass_cost_report.read_gpu(gpu), {"A": {"draws": 4}})
+        self.assertEqual(pass_cost_report.read_gpu(gpu, (4, 4)), {"A": {"draws": 3}})
+
+    def test_appended_ledger_checks_each_window(self):
+        # The errors would cancel if window 0 in the two runs shared a counter.
+        path = self.write("pass.csv", ledger(issued_off=1) + ledger(issued_off=-1) +
+                          ",".join(HEADER) + "\n")
+        code, text = run([path, "--windows", "0-0", "--check"])
+        self.assertEqual(code, 1, text)
+        self.assertIn("120 frames in 2 windows (split)", text)
+        self.assertIn("draws add up: FAILED", text)
+        self.assertIn("in 0 of 2 windows", text)
+        self.assertIn("window 0 in session 1", text)
+        self.assertNotIn("| name |", text)
+
+    def test_appended_ledger_columns_and_epoch_filter(self):
+        later = row(0, 7, "00000000", "frame", "frame", header=SKIP_HEADER,
+                    epoch=2000, skip_switch=2)
+        path = self.write("pass.csv", ledger() + ",".join(SKIP_HEADER) + "\n" + later + "\n")
+        labels, frame, windows, _ = pass_cost_report.read_ledger(path, (0, 0), (2000, 2001))
+        self.assertFalse(labels)
+        self.assertEqual(len(windows), 1)
+        self.assertEqual(frame["frames"], 7)
+        self.assertEqual(frame["skip_switch"], 2)
 
     def test_draws_that_do_not_add_up_fail(self):
         path = self.write("pass.csv", ledger(issued_off=1))

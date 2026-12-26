@@ -22,8 +22,12 @@ chosen:
     and resolves it skipped per label ("del" in the table), and a check that it skipped its
     passes' (the draws whose pass id was not their segment's label at most 1% of those skipped).
 
-  tools/pass_cost_report.py PASS.csv [--gpu GPU.csv] [--run RUN_DIR] [--windows A-B]
+  tools/pass_cost_report.py PASS.csv [--gpu GPU.csv] [--run RUN_DIR] [--windows A-B] [--gpu-windows A-B]
                             [--delta] [--check] [--json OUT]
+
+Each CSV header starts a session. Window ranges select the recorded numbers in every session.
+The ledger and GPU profile have independent windows and no shared session identifier. Use
+matching captures for comparisons. --run filters only the ledger by snapshot time.
 
 --check exits 1 when a check fails. --run uses the window between snaps.jsonl's "start" and
 "end" snapshots (scratchpad/cpu-profile/run.sh) and its cost.csv for the frame count.
@@ -58,6 +62,25 @@ def num(v):
         return 0.0
 
 
+def profile_rows(f, windows):
+    """Yield ((session, recorded window), row) for the selected windows in each CSV section."""
+    session = 0
+    header = None
+    for fields in csv.reader(f):
+        if not fields:
+            continue
+        # A reopened GPU profile appends a header, whether window numbers restart or continue.
+        # Concatenated ledgers can also have different columns (0670 and 0680).
+        if header is None or fields[0] == "window":
+            header = fields
+            session += 1
+            continue
+        row = dict(zip(header, fields))
+        w = int(num(row["window"]))
+        if not windows or windows[0] <= w <= windows[1]:
+            yield (session, w), row
+
+
 def read_ledger(path, windows=None, epochs=None):
     """Rows of the windows chosen: {label: {"name", "rt", "sums", "classes": {(cls, layer): sums}}},
     the frame totals, the windows' own checks and the order of the labels."""
@@ -66,10 +89,7 @@ def read_ledger(path, windows=None, epochs=None):
     per_window = collections.defaultdict(lambda: collections.Counter())
     split = None
     with open(path, newline="") as f:
-        for r in csv.DictReader(f):
-            w = int(num(r["window"]))
-            if windows and not (windows[0] <= w <= windows[1]):
-                continue
+        for w, r in profile_rows(f, windows):
             if epochs and not (epochs[0] <= num(r["epoch"]) <= epochs[1]):
                 continue
             split = r.get("split") == "1"
@@ -115,18 +135,15 @@ def rt_name(surface, color, depth):
 
 
 def read_gpu(path, windows=None):
-    """The GPU profile's pass rows: {label name: {kind: ms a frame}}, averaged over its windows
-    (the GPU profile's own, every fh1_gpu_profile seconds: --gpu-windows picks them)."""
+    """The GPU profile's pass rows: {label name: {kind: ms a frame}}, weighted by the frames
+    in each selected GPU window with pass rows, including windows missing a given label."""
     sums = collections.defaultdict(collections.Counter)
     seen = set()
     frames = 0.0
     with open(path, newline="") as f:
-        for r in csv.DictReader(f):
+        for w, r in profile_rows(f, windows):
             zone = r["zone"]
             if not zone.startswith("pass|"):
-                continue
-            w = int(num(r["window"]))
-            if windows and not (windows[0] <= w <= windows[1]):
                 continue
             parts = zone.split("|")
             if len(parts) != 5:
@@ -169,10 +186,14 @@ def checks(labels, frame, per_window, proc=None, render="g11", split=True):
     """[(name, ok, text)]."""
     out = []
     bad = [w for w, c in per_window.items() if c["frame_draws"] and c["issued"] != c["frame_draws"]]
+    first_off = ""
+    if bad:
+        session, window = min(bad)
+        where = " in session %d" % session if any(s > 1 for s, _ in per_window) else ""
+        first_off = " (first off: window %d%s)" % (window, where)
     out.append(("draws add up", not bad and frame["frames"] > 0,
                 "issued draws and resolves of all labels = the frame cost's draws in %d of %d "
-                "windows%s" % (len(per_window) - len(bad), len(per_window),
-                               (" (first off: window %d)" % min(bad)) if bad else "")))
+                "windows%s" % (len(per_window) - len(bad), len(per_window), first_off)))
     # The decoder's labels and its time outside the ring (waiting for the game) against its clock.
     dec = sum(e["sums"]["dec_ms"] for e in labels.values()) + frame["dec_idle_ms"]
     clock = frame["dec_thread_ms"]
@@ -355,8 +376,9 @@ def main(argv=None):
     p.add_argument("--gpu")
     p.add_argument("--run")
     p.add_argument("--render", default="g11", help="the render thread's name in /proc (g11)")
-    p.add_argument("--windows")
-    p.add_argument("--gpu-windows", help="the GPU profile CSV's windows, A-B")
+    p.add_argument("--windows", help="recorded windows A-B in each ledger session")
+    p.add_argument("--gpu-windows", help="recorded windows A-B in each GPU session, independent "
+                   "of --windows and --run")
     p.add_argument("--delta", action="store_true")
     p.add_argument("--check", action="store_true")
     p.add_argument("--json")
