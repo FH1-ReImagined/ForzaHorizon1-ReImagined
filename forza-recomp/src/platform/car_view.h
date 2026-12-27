@@ -16,6 +16,9 @@ constexpr size_t kGameViewLength = 818;
 constexpr uint64_t kGameViewHash = 0xd7e6492f06fbc0e8ull;
 
 // The same view (columns, rows) with joins SQLite 3.6.19 can do by index, then the indexes.
+// One difference: a car with several drivetrains that have a level 4 transmission gets one row,
+// its stock drivetrain's if that has one. The game's view gives it a row for each, and the car
+// lists showed it as often; FH1's cars have one drivetrain each, imported ones a swap (#924).
 // The view comes first: an index that cannot be made ends the string, the view is made.
 constexpr char kIndexedView[] =
     "CREATE VIEW Restrictions_Data_Car AS SELECT Data_Car.*, "
@@ -33,9 +36,10 @@ constexpr char kIndexedView[] =
     "LEFT JOIN List_UpgradeTireCompound AS Tyres "
     "ON Tyres.Ordinal = Data_Car.ModelId AND Tyres.Level = 5 "
     "LEFT JOIN List_UpgradeDrivetrain AS Drivetrain "
-    "ON Drivetrain.Ordinal = Data_Car.ModelId AND EXISTS (SELECT 1 FROM "
-    "List_UpgradeDrivetrainTransmission AS t WHERE t.DrivetrainID = Drivetrain.DrivetrainID "
-    "AND t.Level = 4) "
+    "ON Drivetrain.Ordinal = Data_Car.ModelId AND Drivetrain.Id = (SELECT d.Id FROM "
+    "List_UpgradeDrivetrain AS d JOIN List_UpgradeDrivetrainTransmission AS t "
+    "ON t.DrivetrainID = d.DrivetrainID WHERE d.Ordinal = Data_Car.ModelId AND t.Level = 4 "
+    "ORDER BY d.IsStock DESC, d.Id LIMIT 1) "
     "LEFT JOIN List_UpgradeDrivetrainTransmission AS Transmission "
     "ON Transmission.DrivetrainID = Drivetrain.DrivetrainID AND Transmission.Level = 4 "
     "WHERE Data_Car.IsDrivable = 1 OR IsDrivableCar(Data_Car.Id);"

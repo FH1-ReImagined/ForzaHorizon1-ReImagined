@@ -32,6 +32,7 @@
 #include "native_lists.h"
 #include "pass_ledger.h"
 #include "../platform/cockpit_gauges.h"
+#include "../platform/ffcb_ring.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
 
@@ -195,10 +196,16 @@ namespace {
 }
 }  // namespace
 
+#if FORZA_TU4
+namespace forza::ffcb {  // ffcb_wake.cpp (#582)
+bool SkipEmptyReplay(PPCContext& ctx, uint8_t* base);
+void EndReplay();
+}  // namespace forza::ffcb
+#endif
+
 // r3 = the shader constant shadow the model is drawn with, r4 = the model.
 extern "C" REX_FUNC(DrawModelNow) {
-	if (forza::ShouldHideDrivingHudCommandBuffer()) return;
-	
+  if (forza::ShouldHideDrivingHudCommandBuffer()) return;
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace
 #if FORZA_TU4

@@ -42,30 +42,116 @@ class Target:
         return self.root / game.LOCAL_PROFILE / TITLE_ID / '00000001'
 
 
-def target_for_plan(plan):
-    import tomllib
-    settings = tomllib.loads(getattr(plan, 'toml_text', ''))
-    root = settings.get('user_data_root') or plan.log_dir
-    identity = settings.get('profile_xuid') or game.LOCAL_PROFILE
+def _toml_text(value):
+    """A forza.toml value as the text the SDK gives a string setting, None for one it skips (a date, a list)."""
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, float):
+        return f'{value:f}'
+    return str(value) if isinstance(value, (int, str)) else None
+
+
+def _root_and_identities(plan):
+    """The save folder of this start, and what sets its profile XUID as [(source, text)], the winner first:
+    'settings environment' (Settings > Advanced), 'environment', 'flag', the two of REX_PROFILE_XUID (the
+    SDK's variable for the setting), 'forza.toml' (profile_xuid) and 'forza.toml table' ([profile] xuid)."""
+    from .config import flatten, parse_toml, too_big_setting
+    table = parse_toml(getattr(plan, 'toml_text', ''))
+    if too_big_setting(table) is not None:
+        table = {}  # the game cannot read such a forza.toml and starts without any of it
+    root = flatten(table).get('user_data_root') or plan.log_dir
+    found, flags = [], _flags(plan)
     for i, arg in enumerate(plan.argv):
-        for key in ('user_data_root', 'profile_xuid'):
-            value = None
-            if arg.startswith('--'+key+'='):
-                value = arg.split('=', 1)[1]
-            elif arg == '--'+key and i+1 < len(plan.argv):
-                value = plan.argv[i+1]
-            if value is not None:
-                if key == 'user_data_root':
-                    root = Path(value)
-                else:
-                    identity = value
-    identity = plan.env.get('FORZA_XUID', os.environ.get('FORZA_XUID', identity)) or identity
-    if not re.fullmatch('[0-9a-fA-F]{16}', identity) or int(identity, 16) == 0:
-        raise ugc.CatalogError('Choose a valid offline profile identity in Settings.')
+        if arg.startswith('--user_data_root='):
+            root = Path(arg.split('=', 1)[1])
+        elif arg == '--user_data_root' and i+1 < len(plan.argv):
+            root = Path(plan.argv[i+1])
+    for name in ('FORZA_XUID', 'REX_PROFILE_XUID'):
+        if name == 'REX_PROFILE_XUID' and len(flags) == 1:  # the game takes neither of two
+            found.append(('flag', flags[0]))
+        # the settings' variable replaces the system's, which is back once the player removes the first
+        sets = [(source, env[name]) for source, env in (('settings environment', plan.env), ('environment', os.environ))
+                if name in env]
+        if name == 'REX_PROFILE_XUID':
+            if paths.IS_WINDOWS:  # an empty variable is an unset one to the SDK there, not on Linux
+                sets = [s for s in sets if s[1]] if sets and sets[0][1] else []
+            sets = [('SDK '+source, text) for source, text in sets]
+        found += sets
+    profile = table.get('profile')
+    written = [('forza.toml', _toml_text(table.get('profile_xuid'))),  # over the table's, wherever it stands
+               ('forza.toml table', _toml_text(profile.get('xuid')) if isinstance(profile, dict) else None)]
+    # one that reads as 0 is the default profile, like an empty one
+    written = [(source, '' if re.fullmatch(r'[-+]?(0[xX])?0+(\.0*)?', text) else text)
+               for source, text in written if text is not None]
+    while written and not written[-1][1]:
+        written.pop()  # hides nothing
+    return root, found+written
+
+
+def _flags(plan):
+    """The values of --profile_xuid on the game's command line."""
+    return [arg.split('=', 1)[1] if '=' in arg else (plan.argv[i+1:] or [''])[0]
+            for i, arg in enumerate(plan.argv) if arg == '--profile_xuid' or arg.startswith('--profile_xuid=')]
+
+
+def _own_flag(plan, value):
+    """Whether --profile_xuid=value is the launcher's own, of Continue a Xenia Canary save: next to its copy's folder."""
+    copy = str(Path('xenia-'+value))
+    return any(arg.startswith('--user_data_root=') and arg.endswith(copy) for arg in plan.argv)
+
+
+def identity_for_plan(plan):
+    """The profile XUID the game of this start signs in with (8 bytes) and what sets one (_root_and_identities).
+
+    Read as the game does (ProfileXuid, strtoull): leading hex digits; 0, none or an empty text is its own
+    profile, also when something behind it sets another. identity_refusal says which texts a start refuses."""
+    _root, found = _root_and_identities(plan)
+    digits = re.match(r'\s*\+?(?:0[xX](?=[0-9a-fA-F]))?([0-9a-fA-F]*)', found[0][1] if found else '')[1]
+    xuid = min(int(digits or '0', 16), 2**64-1)
+    return (xuid.to_bytes(8, 'big') if xuid else bytes.fromhex(game.LOCAL_PROFILE)), tuple(s for s, _t in found)
+
+
+def identity_refusal(plan):
+    """Why this start must not go on with the profile ID that is set, or '': a career made under a mistyped
+    one would look like another profile's save once the player corrects it (#1049)."""
+    from .save_editor import FLAGS, OVERRIDES
+    flags = _flags(plan)
+    if '<XUID>' in flags:  # a preview of Continue a Xenia Canary save with no profile picked
+        return 'Choose the Xenia profile under Settings > Profile first.'
+    if len(flags) > 1:
+        return (f'--profile_xuid is given {len(flags)} times, and the game then takes none of them '
+                f'and can ignore other flags too. Keep one in {FLAGS}. '
+                'Continue a Xenia Canary save sets it by itself: remove yours there, or choose Settings > Profile > '
+                'My own profile to use it.')
+    _root, found = _root_and_identities(plan)
+    if not found:
+        return ''
+    source, text = found[0]
+    if not text and source != 'flag' or (re.fullmatch('(0[xX])?[0-9a-fA-F]{16}', text) and int(text, 16)):
+        return ''
+    wrong = f'"{text}" is not a valid profile ID: it must be 16 characters, 0-9 and A-F, and not all zeros. '
+    if source == 'flag' and _own_flag(plan, text):
+        return wrong+'Correct the profile XUID in Settings > Profile > Continue a Xenia Canary save.'
+    value, keep = int(text, 16) if re.fullmatch('(0[xX])?[0-9a-fA-F]+', text) else 0, ''
+    save = getattr(plan, 'save_profile', None)
+    if 0 < value < 2**64 and save is not None and save.folder.exists():
+        # the game took it with zeros in front, and saved under that; the folder is the same for every ID, so
+        # a save there may be another ID's: "if". With no save it is only a typo
+        quote = '"' if source.startswith('forza.toml') else ''
+        keep = f' If you already played with this ID, write {quote}{value:016X}{quote} to keep that career.'
+    return wrong+f'Correct or remove {OVERRIDES[source]}.'+keep
+
+
+def target_for_plan(plan):
+    refusal = identity_refusal(plan)
+    if refusal:
+        raise ugc.CatalogError(refusal)
+    root, _found = _root_and_identities(plan)
+    identity, _sources = identity_for_plan(plan)
     root = Path(root)
     if not root.is_absolute():
         root = plan.cwd/root
-    return Target(Path(plan.log_dir).absolute(), root.absolute(), bytes.fromhex(identity))
+    return Target(Path(plan.log_dir).absolute(), root.absolute(), identity)
 
 
 def target_for(cfg):

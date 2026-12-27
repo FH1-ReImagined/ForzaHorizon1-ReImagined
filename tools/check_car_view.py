@@ -13,7 +13,10 @@ order as the game does (INSERT OR REPLACE of every table both have), then again 
 (a car without level 4 springs or level 5 tyres, a second level 4 spring, a drivetrain without a
 level 4 transmission, a drivetrain with two, a second drivetrain per car with and without one,
 a car without a drivetrain, cars not drivable). For each: the view's columns (names and declared
-types) and the rows of a few queries, in order, must be the same. Last, the game's rebuild of
+types) and the rows of a few queries, in order, must be the same, but for a car with several
+drivetrains that have a level 4 transmission: the rewrite gives it the rows of one of them (#924),
+its stock one if that has one. Only the edge cases may have such a car: in the game's own data it
+is a FAIL. Last, the game's rebuild of
 its database (the tables copied without indexes, each view's stored SQL run again through the
 hook): the stored text must be the statement the hook knows, and the indexes must come back.
 One PASS/FAIL line each; exit status = failures. SQLite here is newer than the game's 3.6.19;
@@ -41,6 +44,10 @@ QUERIES = [
     "SELECT Id, IsRally, CouldRally, CarValue FROM Restrictions_Data_Car WHERE CouldRally=1",
     "SELECT COUNT(1) FROM Restrictions_Data_Car AS Garage WHERE IsRally=1",
 ]
+
+
+# FH1's and its DLC's cars have one each: only the edge cases may need the trim (one_drivetrain)
+SEVERAL = "%d car(s) of the game's own data have several rally drivetrains and lose rows"
 
 
 def game_view(update):
@@ -125,9 +132,33 @@ def open_db(path, view, edges):
     return c
 
 
+def several(c):
+    """The cars with several drivetrains that have a level 4 transmission: the one the rewrite keeps."""
+    q = ("SELECT d.Ordinal, d.DrivetrainID FROM List_UpgradeDrivetrain d WHERE EXISTS (SELECT 1 FROM "
+         "List_UpgradeDrivetrainTransmission t WHERE t.DrivetrainID=d.DrivetrainID AND t.Level=4) "
+         "ORDER BY d.Ordinal, d.IsStock DESC, d.Id")
+    found = {}
+    for car, drivetrain in c.execute(q):
+        found.setdefault(car, []).append(drivetrain)
+    return {car: d[0] for car, d in found.items() if len(d) > 1}
+
+
+def one_drivetrain(c):
+    """c, the rows of the drivetrains the rewrite leaves out taken away."""
+    keep = several(c)
+    for car, drivetrain in keep.items():
+        c.execute("DELETE FROM List_UpgradeDrivetrain WHERE Ordinal=? AND DrivetrainID<>? AND EXISTS "
+                  "(SELECT 1 FROM List_UpgradeDrivetrainTransmission t WHERE "
+                  "t.DrivetrainID=List_UpgradeDrivetrain.DrivetrainID AND t.Level=4)", (car, drivetrain))
+    return len(keep)
+
+
 def compare(label, path, game, hook, edges):
     a, b = open_db(path, game, edges), open_db(path, hook, edges)
     problems = []
+    cut = one_drivetrain(a)  # the game's view then has the rows the rewrite should give
+    if cut and not edges:
+        problems.append(SEVERAL % cut)
     cols_a = [r[1:3] for r in a.execute("PRAGMA table_info(Restrictions_Data_Car)")]
     cols_b = [r[1:3] for r in b.execute("PRAGMA table_info(Restrictions_Data_Car)")]
     if cols_a != cols_b:
@@ -140,8 +171,8 @@ def compare(label, path, game, hook, edges):
         if [d[0] for d in ca.description] != [d[0] for d in cb.description] or ra != rb:
             problems.append("%s: %d vs %d rows, not the same" % (q[:60], len(ra), len(rb)))
     cars = a.execute("SELECT COUNT(*) FROM Data_Car").fetchone()[0]
-    print("%s %s: %d cars, %d columns, %d rows compared%s" % (
-        "FAIL" if problems else "PASS", label, cars, len(cols_a), rows,
+    print("%s %s: %d cars (%d with several drivetrains), %d columns, %d rows compared%s" % (
+        "FAIL" if problems else "PASS", label, cars, cut, len(cols_a), rows,
         "; " + "; ".join(problems) if problems else ""))
     return 1 if problems else 0
 
@@ -164,8 +195,9 @@ def rebuild(label, path, game, hook):
                                        "AND name LIKE 'forza_%'")]
     plan = " ".join(r[-1] for r in c.execute("EXPLAIN QUERY PLAN " + QUERIES[0]))
     a = open_db(path, game, False)
+    cut = one_drivetrain(a)
     same = all(a.execute(q).fetchall() == c.execute(q).fetchall() for q in QUERIES)
-    problems = []
+    problems = [SEVERAL % cut] if cut else []
     if stored != statement:
         problems.append("SQLite keeps another text than the hook's statement")
     if len(indexes) != 4 or "USING INDEX forza_" not in plan:

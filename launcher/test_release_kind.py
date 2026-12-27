@@ -79,7 +79,7 @@ class Workflows(unittest.TestCase):
     def test_publish_asks_before_it_creates_the_release(self):
         text = workflow("release.yml")
         publish = text.split("\n  publish:\n")[1]
-        self.assertIn("if: github.ref_type == 'tag'", publish)
+        self.assertIn("if: startsWith(github.ref, 'refs/tags/v')", publish)
         step = publish.split("- name: Release\n")[1]
         ask = step.index('release_kind.py "$GITHUB_REF_NAME"')
         self.assertIn('if [ "$kind" != release ]; then pre=(--prerelease --latest=false); fi', step)
@@ -89,12 +89,14 @@ class Workflows(unittest.TestCase):
         self.assertLess(ask, step.index("gh release create"))
         # a draft made by hand for such a tag is made a pre-release before the files go up
         edit = [line for line in step.splitlines() if "gh release edit" in line]
-        self.assertEqual(len(edit), 1)
+        self.assertEqual(len(edit), 2)
         self.assertTrue(edit[0].rstrip().endswith('"${pre[@]}"'), edit[0])
         self.assertLess(step.index("gh release edit"), step.index("gh release upload"))
+        # the other edit only adds the code signing policy to notes written by hand (#354)
+        self.assertTrue(edit[1].strip().endswith("--notes-file release-notes.md ||"), edit[1])
         # nothing else in the workflow creates, publishes or edits a release
         self.assertEqual(text.count("gh release create"), 1)
-        self.assertEqual(text.count("gh release edit"), 1)
+        self.assertEqual(text.count("gh release edit"), 2)
         self.assertNotIn("--draft=false", text)
         self.assertNotIn("--latest\n", text)
 

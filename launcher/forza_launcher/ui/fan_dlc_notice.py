@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QPushButton
 
 from .. import fan_dlc
 from . import theme
-from .widgets import label
+from .widgets import label, literal
 
 
 class FanDlcNotice(QFrame):
@@ -58,7 +58,7 @@ class FanDlcNotice(QFrame):
             try:
                 done.append((p, fan_dlc.move_out(home, p.name)))
             except fan_dlc.MoveError as e:
-                QMessageBox.warning(self, fan_dlc.MOVE_BUTTON, str(e))
+                QMessageBox.warning(self, fan_dlc.MOVE_BUTTON, literal(str(e)))
                 break
         text = " ".join(fan_dlc.moved_text([p], root, home) for p, root in done)
         for page in (getattr(self.window, "play", None), getattr(self.window, "setup", None)):

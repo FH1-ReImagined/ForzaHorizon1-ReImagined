@@ -11,6 +11,7 @@
 #include "../platform/native_tuning_components.h"
 #include "../platform/native_tuning_assets.h"
 #include "../platform/car_tuning_library.h"
+#include "../kernel/input_own_read.h"
 #include "../kernel/live.h"
 #include <rex/logging.h>
 #include <rex/runtime.h>
@@ -26,7 +27,6 @@
 #include <string>
 #include <vector>
 
-extern "C" REX_FUNC(__imp__XamInputGetState);
 
 namespace forza::car_tuning_menu {
 namespace {
@@ -713,7 +713,7 @@ void Tick(const PPCContext& context, uint8_t* base) {
   }
   auto pad = context;
   pad.r3.u64 = 0; pad.r4.u64 = 0; pad.r5.u64 = ui.scratch;
-  __imp__XamInputGetState(pad, base);
+  forza::OwnPadRead(pad, base);
   if (pad.r3.u32 == 0) {
     const auto* bytes = GuestPtr(base, ui.scratch + 4);
     const uint16_t held = uint16_t(bytes[0]) << 8 | bytes[1];

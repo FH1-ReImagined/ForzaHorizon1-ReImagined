@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import dlss
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
@@ -407,6 +408,94 @@ class LauncherUITests(unittest.TestCase):
         page.task = None
         self.window.set_busy(False)
 
+    def test_dlss_rows_follow_the_card_name(self):
+        # Windows only: the DLSS rows are not in the schema elsewhere
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.gpu["name"] = "NVIDIA GeForce RTX 4070"   # the first start's card: not what decides (#1181)
+        for name, offered in (("NVIDIA GeForce GTX 1650 Ti", False), ("NVIDIA GeForce RTX 3060", True), ("", True)):
+            self.cfg.d["specs"]["values"] = {"gpu_name": name}
+            page._apply_dependencies()
+            aa = page.rows["forza_antialiasing"].control
+            self.assertEqual(not page.rows["fh1_upscaler"].isHidden(), offered, name)
+            self.assertEqual(aa.model().item(aa.findData("dlaa")).isEnabled(), offered, name)
+            self.assertNotIn("RTX card", aa.toolTip())
+            self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")   # nothing stored: no reason
+
+    def gtx_page(self, name="NVIDIA GeForce GTX 1650 Ti", **settings):
+        page = self.window.settings
+        if "fh1_upscaler" not in page.rows:
+            self.skipTest("the DLSS rows exist on Windows only")
+        self.cfg.d["specs"]["values"] = {"gpu_name": name}
+        self.cfg.settings.update(dict(fh1_upscaler="quality", forza_antialiasing="game", present_effect="bilinear",
+                                      swap_post_effect="none", forza_ultrawide=False), **settings)
+        page._apply_dependencies()
+        page._refresh_gpu_warnings()
+        return page
+
+    def test_stored_dlss_on_a_gtx_shows_the_reason_and_frees_the_anti_aliasing_row(self):
+        page = self.gtx_page()
+        row = page.rows["forza_antialiasing"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.warning.text().count("NVIDIA DLSS and DLAA need an NVIDIA RTX card; this PC has "
+                                                  "NVIDIA GeForce GTX 1650 Ti."), 1)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")   # the player's value stays
+        self.assertEqual(page._play_refuses({**self.cfg.settings, "forza_antialiasing": "dlaa"}), "")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce RTX 3060"}
+        page._refresh_gpu_warnings()
+        self.assertEqual(row.warning.text(), "")
+
+    def test_gtx_post_effect_is_kept_and_the_hidden_dlss_mode_is_replaced(self):
+        page = self.gtx_page()
+        page.set_value("swap_post_effect", "fxaa")
+        self.assertEqual(self.cfg.settings["swap_post_effect"], "fxaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")
+        self.assertEqual(dlss.fallback(self.cfg), {})
+
+    def test_gtx_anti_aliasing_choice_replaces_the_hidden_dlss_mode(self):
+        page = self.gtx_page()
+        page.set_value("forza_antialiasing", "smaa")
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "off")
+        self.assertEqual(page.rows["forza_antialiasing"].warning.text(), "")
+
+    def test_gtx_stored_dlaa_goes_when_another_method_is_chosen(self):
+        for key, value in (("present_effect", "fsr3"), ("swap_post_effect", "fxaa")):
+            page = self.gtx_page(fh1_upscaler="off", forza_antialiasing="dlaa")
+            page.set_value(key, value)
+            self.assertEqual(self.cfg.settings["forza_antialiasing"], "game", key)
+            self.assertEqual(self.cfg.settings[key], value)
+            self.assertEqual(dlss.fallback(self.cfg), {})
+
+    def test_gtx_unrelated_change_keeps_the_stored_dlss_mode(self):
+        page = self.gtx_page(swap_post_effect="fxaa")
+        page.set_value("vsync", False)
+        page.set_value("frame_rate", 60)
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+        self.assertEqual(self.cfg.settings["swap_post_effect"], "fxaa")   # not rewritten to none
+        self.assertEqual(dlss.fallback(self.cfg), {"fh1_upscaler": "off"})
+
+    def test_rtx_keeps_its_dlss_rules(self):
+        page = self.gtx_page("NVIDIA GeForce RTX 3060")
+        page.set_value("swap_post_effect", "fxaa")      # as on main: DLSS includes anti-aliasing, none stays
+        self.assertEqual((self.cfg.settings["swap_post_effect"], self.cfg.settings["fh1_upscaler"]), ("none", "quality"))
+        page.set_value("present_effect", "fsr3")
+        self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["fh1_upscaler"],
+                          self.cfg.settings["forza_antialiasing"]), ("fsr3", "quality", "game"))
+
+    def test_graphics_card_change_does_not_reapply_a_hidden_dlss_mode(self):
+        page = self.gtx_page(forza_antialiasing="smaa", fh1_upscaler="quality")
+        with patch.object(page, "rebuild"), patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._gpu_chosen("nvidia", False)       # no preset applied: only the vendor is chosen again
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+        self.cfg.d["specs"]["values"] = {"gpu_name": "NVIDIA GeForce RTX 3060"}
+        with patch.object(page, "rebuild"), patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            page._gpu_chosen("nvidia", False)       # a card with RTX: the mode is applied as before
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+
     def test_graphics_dependency_reasons_follow_selected_upscaler(self):
         from forza_launcher.paths import IS_WINDOWS
         page = self.window.settings
@@ -432,6 +521,89 @@ class LauncherUITests(unittest.TestCase):
         for key in ("resolution_scale",) + backend_keys:
             self.assertTrue(page.rows[key].control.isEnabled())
             self.assertEqual(page.rows[key].dependency.text(), "")
+
+    def test_fsr_native_aa_keeps_resolution_preset_and_says_what_it_needs(self):
+        # #1180: FSR Native AA reconstructs at the Resolution preset (1080p, 1440p or 4K). The row stays
+        # reachable, both rows say what is needed, and Play is not refused at Default (it uses Game MSAA).
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False, resolution="")
+        page._apply_dependencies()
+        page.set_value("forza_antialiasing", "fsr3_native")
+        row = page.rows["resolution"]
+        self.assertTrue(row.control.isEnabled())
+        self.assertEqual(row.dependency.text(), "")
+        from forza_launcher import fsr3
+        for key in ("resolution", "forza_antialiasing"):
+            self.assertIn(fsr3.native_aa_text(self.cfg.settings), page.rows[key].warning.text())
+        self.assertIn("at Default, Play uses the game's own anti-aliasing", row.warning.text())
+        self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        # that start runs the game's own anti-aliasing with the stored Render scale and 3D scene resolution:
+        # both stay available (#1180)
+        for key in ("resolution_scale", "scene_resolution"):
+            if key in page.rows:
+                self.assertTrue(page.rows[key].control.isEnabled(), key)
+        page.set_value("resolution", "720p")
+        self.assertIn("at 720p, Play uses", row.warning.text())
+        page.set_value("resolution", "1080p")
+        for key in ("resolution", "forza_antialiasing"):
+            self.assertNotIn("FSR Native AA needs", page.rows[key].warning.text())
+        self.assertFalse(page.rows["resolution_scale"].control.isEnabled())   # FSR Native AA runs at 1080p
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        # AMD FSR 3 as the upscaling filter still sets the output itself
+        page.set_value("present_effect", "fsr3")
+        self.assertFalse(row.control.isEnabled())
+        self.assertIn("FSR 3 output resolution", row.dependency.text())
+
+    def test_fsr_native_aa_from_1080p_to_default_brings_the_scene_rows_back(self):
+        # #1180: FSR Native AA runs at 1080p (Render scale and 3D scene resolution unused); at Default Play starts
+        # with the game's own anti-aliasing, which uses both: they come back, with Render scale's own tooltip.
+        from forza_launcher import schema
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False,
+                                 resolution="1080p", scene_resolution="720")
+        page._apply_dependencies()
+        page.set_value("forza_antialiasing", "fsr3_native")
+        keys = [k for k in ("resolution_scale", "scene_resolution") if k in page.rows]
+        self.assertIn("scene_resolution", keys)
+        for key in keys:
+            self.assertFalse(page.rows[key].control.isEnabled(), key)
+        page.set_value("resolution", "")
+        for key in keys:
+            self.assertTrue(page.rows[key].control.isEnabled(), key)
+            self.assertEqual(page.rows[key].dependency.text(), "", key)
+        self.assertEqual(page.rows["resolution_scale"].control.toolTip(), schema.BY_KEY["resolution_scale"].help)
+        page.set_value("forza_antialiasing", "game")
+
+    def test_ultrawide_takes_a_separate_anti_aliasing_method_back_and_says_why(self):
+        # one rule (antialiasing.for_backend), told in the status line as "Use Direct3D 12" and the preset do
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_ultrawide=False,
+                                 resolution="1080p")
+        page.set_value("forza_antialiasing", "smaa")
+        page.set_value("forza_ultrawide", True)
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertIn("needs standard 16:9 output, not Ultrawide gameplay", self.window.footer.text())
+        page.set_value("forza_ultrawide", False)
+
+    def test_the_row_a_refused_anti_aliasing_names_stays_reachable(self):
+        # #1180: Play names the row that fixes a separate anti-aliasing method it refuses (antialiasing.refusal):
+        # Ultrawide gameplay, or Graphics API (Windows) with FSR Native AA, which AMD FSR 3 no longer greys there.
+        from forza_launcher import antialiasing
+        page = self.window.settings
+        self.cfg.settings.update(fh1_upscaler="off", present_effect="bilinear", forza_antialiasing="fsr3_native",
+                                 resolution="", forza_ultrawide=True)
+        page._apply_dependencies()
+        self.assertIn("Ultrawide gameplay", antialiasing.refusal(self.cfg.settings))
+        self.assertTrue(page.rows["forza_ultrawide"].control.isEnabled())
+        self.assertIn("Ultrawide gameplay", page._play_refuses(dict(self.cfg.settings)))
+        self.cfg.settings.update(forza_ultrawide=False, gpu_backend="d3d12")
+        page._apply_dependencies()
+        self.assertIn("needs Vulkan", page._play_refuses(dict(self.cfg.settings)))
+        if "gpu_backend" in page.rows:
+            self.assertTrue(page.rows["gpu_backend"].control.isEnabled())
+            page.set_value("gpu_backend", "vulkan")
+            self.assertEqual(page._play_refuses(dict(self.cfg.settings)), "")
+        self.cfg.settings["gpu_backend"] = "vulkan"
 
     def test_settings_tabs_preserve_values_and_selected_page_after_rebuild(self):
         page = self.window.settings

@@ -38,6 +38,8 @@ int main() {
   Check(Count(full, ";") == 4, "four statements after the view");
   Check(Count(full, ";CREATE INDEX IF NOT EXISTS forza_") == 4, "each one an index if missing");
   Check(Count(statement, "CREATE ") == 1, "the view statement holds no other statement");
+  Check(Count(statement, "ORDER BY d.IsStock DESC, d.Id LIMIT 1) ") == 1,
+        "one row for a car with several rally drivetrains (#924)");
 
   // What gets the view and its indexes.
   Check(cv::Classify(statement.c_str()) == cv::Statement::kIndexedView,

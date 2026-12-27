@@ -202,6 +202,7 @@ class SessionLogTests(unittest.TestCase):
         proc = mock.Mock(returncode=0)
         proc.poll.return_value = 0
         with mock.patch.object(shader_prebuild.subprocess, "Popen", return_value=proc), \
+                mock.patch("forza_launcher.game.clean_shm"), \
                 self.assertRaises(shader_prebuild.PrebuildError):  # this fake game writes nothing
             shader_prebuild.run_game(self.plan, log=self.notes.append, poll=0)
         self.assertFalse(self.log.exists())

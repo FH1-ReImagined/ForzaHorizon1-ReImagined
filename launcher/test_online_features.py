@@ -142,6 +142,54 @@ class NetworkGateTests(Base):
         self.assertNotIn("coop_results", config.render_toml(self.cfg))
 
 
+class BeforeTheAnswerTests(Base):
+    """forza.toml while a new profile's welcome waits (#1122): a game started by hand meanwhile (the launcher
+    closed or stopped during the welcome) gets no server and no Discord activity, whatever the server choice."""
+    MODES = ("public", "custom", "local", "offline")
+
+    def toml(self, cfg=None):
+        return config.parse_toml(config.render_toml(cfg or self.cfg))
+
+    def pending(self, mode):
+        self.cfg.online.update(mode=mode, custom_server="192.0.2.10:21200")
+        online_features.ask_at_first_window(self.cfg)
+        self.assertTrue(online_features.welcome_pending(self.cfg))
+
+    def test_no_server_and_no_discord_activity_before_the_answer(self):
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                self.pending(mode)
+                toml = self.toml()
+                self.assertNotIn("live_server", toml)
+                self.assertIs(toml["discord_presence"], False)
+                self.assertEqual(self.cfg.server_spec(), "")
+                self.assertEqual(features(self.cfg)[0], mode, "the choice itself is kept for the welcome")
+                self.assertTrue(self.cfg.settings["discord_presence"])
+
+    def test_the_answer_brings_the_server_and_discord_back(self):
+        from forza_launcher import PUBLIC_SERVER
+        for mode, server in (("public", PUBLIC_SERVER), ("custom", "192.0.2.10:21200")):
+            with self.subTest(mode=mode):
+                self.pending(mode)
+                online_features.state(self.cfg)["ask"] = False     # the welcome's Continue (PlayPresetDialog.apply)
+                toml = self.toml()
+                self.assertEqual(toml["live_server"], server)
+                self.assertNotIn("discord_presence", toml)
+
+    def test_a_player_who_is_not_asked_gets_the_same_forza_toml(self):
+        from forza_launcher import PUBLIC_SERVER
+        expected = {"public": f'live_server = "{PUBLIC_SERVER}"', "custom": 'live_server = "192.0.2.10:21200"',
+                    "local": None, "offline": None}
+        for mode in self.MODES:
+            with self.subTest(mode=mode):
+                self.cfg.online.update(mode=mode, custom_server="192.0.2.10:21200")
+                self.assertFalse(online_features.welcome_pending(self.cfg))
+                lines = config.render_toml(self.cfg).splitlines()
+                self.assertEqual([x for x in lines if x.startswith("live_server")],
+                                 [expected[mode]] if expected[mode] else [])
+                self.assertFalse([x for x in lines if x.startswith("discord_presence")])
+
+
 class PolicyTextTests(unittest.TestCase):
     def test_the_policy_is_plain_ascii_for_the_installer_page(self):
         # Inno Setup shows PRIVACY.md (as licenses/PRIVACY.txt) on a plain-text page.
@@ -404,22 +452,36 @@ class FirstRunWindowTests(Base):
 
     def test_reset_settings_preserves_server_choice(self):
         # #1091: Reset puts Settings-page options back to defaults, but leaves the Servers page's choice alone.
+        # Reset applies the recommended settings for the PC's specs, so the test gives it known ones: a high-end
+        # card gets the higher World detail, a mid-range one keeps the console's shadows.
         from PySide6.QtWidgets import QMessageBox
-        for online in (
-            {"mode": "offline", "custom_server": "", "added_servers": []},
-            {"mode": "local", "custom_server": "", "added_servers": []},
-            {"mode": "custom", "custom_server": "private.example:21200", "added_servers": ["private.example:21200"]},
-        ):
-            with self.subTest(mode=online["mode"]):
-                self.cfg.d["online"] = dict(online)
-                self.cfg.settings["world_shadow_detail"] = "very_low"
-                self.cfg.save()
-                self.cfg = Config(self.cfg.path)
-                win, _, _ = self.window()
-                with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-                    win.reset_settings()
-                self.assertEqual(self.cfg.online, online)
-                self.assertEqual(self.cfg.settings["world_shadow_detail"], "console")
+        from forza_launcher import specs
+        pcs = {"mid-range": (specs.Specs(cpu_name="AMD Ryzen 5 5600X", cpu_cores=6, cpu_threads=12, avx2=True,
+                                         ram_gb=16.0, gpu_name="NVIDIA GeForce GTX 1650 Ti", vram_gb=4.0,
+                                         integrated=False, source="test"), "console"),
+               "high-end": (specs.Specs(cpu_name="AMD Ryzen 7 7800X3D", cpu_cores=8, cpu_threads=16, avx2=True,
+                                        ram_gb=32.0, gpu_name="NVIDIA GeForce RTX 4090", vram_gb=24.0,
+                                        integrated=False, source="test"),
+                            specs.HIGH_WORLD_DETAIL["world_shadow_detail"])}
+        for pc, (found, shadows) in pcs.items():
+            for online in (
+                {"mode": "offline", "custom_server": "", "added_servers": []},
+                {"mode": "local", "custom_server": "", "added_servers": []},
+                {"mode": "custom", "custom_server": "private.example:21200",
+                 "added_servers": ["private.example:21200"]},
+            ):
+                with self.subTest(pc=pc, mode=online["mode"]), patch.object(specs, "detect", return_value=found):
+                    self.cfg.d["online"] = dict(online)
+                    self.cfg.d["specs"].update(checked=False, values=None)   # detected again: the PC above
+                    self.cfg.settings["world_shadow_detail"] = "very_low"
+                    self.cfg.save()
+                    self.cfg = Config(self.cfg.path)
+                    win, _, _ = self.window()
+                    self.assertEqual(self.cfg.pc_specs().gpu_name, found.gpu_name)
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                        win.reset_settings()
+                    self.assertEqual(self.cfg.online, online)
+                    self.assertEqual(self.cfg.settings["world_shadow_detail"], shadows)
 
     def test_customized_preset_survives_reopening_and_cancel(self):
         from forza_launcher.ui.online_features import PlayPresetDialog

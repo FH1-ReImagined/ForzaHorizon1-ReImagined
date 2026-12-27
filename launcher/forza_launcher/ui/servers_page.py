@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLin
 from .. import connection_test, server_list
 from .offline_notice import OfflineNotice
 from .pages import scroll_page
-from .widgets import card, label
+from .widgets import card, label, literal
 from .workers import Probe
 from . import theme
 
@@ -283,8 +283,8 @@ class ServersPage(QWidget):
                 if col == 4 and state in ("Up", "Down"):
                     item.setForeground(QColor(theme.OK if state == "Up" else theme.ERR))
                 if col == 0:
-                    item.setToolTip({"local": "A server on this PC, only for you",
-                                     "offline": "Play without a server"}.get(s.kind, s.address))
+                    item.setToolTip(literal({"local": "A server on this PC, only for you",
+                                             "offline": "Play without a server"}.get(s.kind, s.address)))
                 self.table.setItem(i, col, item)
         self._select(keep or chosen or self.rows[0].address)
         if self.busy():

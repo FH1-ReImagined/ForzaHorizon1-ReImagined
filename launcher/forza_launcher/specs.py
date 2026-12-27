@@ -82,6 +82,7 @@ def short_gpu(name: str) -> str:
     n = re.sub(r"\((?:R|TM|tm)\)", "", name or "")
     n = re.sub(r"\b(?:NVIDIA|AMD|Advanced Micro Devices, Inc\.|Intel|Corporation)\b", " ", n)
     n = re.sub(r"^\s*(?:\[|\])", "", n)
+    n = re.sub(r"\[\s+", "[", n)     # lspci's "DG2 [Intel Xe Graphics]" -> "DG2 [Xe Graphics]"
     return " ".join(n.split()) or (name or "").strip()
 
 
@@ -92,12 +93,38 @@ def _gb(value: float) -> str:
 # --- classification --------------------------------------------------------------------------
 _INTEGRATED_NAME = re.compile(r"radeon(?:\(tm\))?\s+(?:graphics|\d{3}m)\b|\bvega\s*(?:3|6|7|8|10|11)\b|"
                               r"\buhd\b|\bhd graphics\b|\biris\b|arc(?:\(tm\))?\s+graphics\b|steam deck|"
-                              r"\b(?:van gogh|rembrandt|phoenix|raphael|renoir|cezanne|barcelo|lucienne)\b", re.I)
-_INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}\b|\bdg[12]\b", re.I)
+                              r"\b(?:van gogh|rembrandt|phoenix\d?|hawkpoint\d?|krackan\d?|raphael|renoir|cezanne|"
+                              r"barcelo|lucienne)\b", re.I)
+_INTEL_DISCRETE = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b|\bdg[12]\b|\bbattlemage\b|\bacmp\b", re.I)
 # Cards of the GTX / GCN era: slow whatever the memory they carry
 _OLD_CARD = re.compile(r"\bgtx\b|\bgt\s?\d{3}\b|\brx\s?[45]\d{2}\b|\bvega\b|\br[579]\s?\d{3}\b|"
                        r"\bradeon\s+hd\b|\bhd\s?[5-7]\d{3}\b|\bfury\b|\btitan\b(?!\s+rtx)|\bgeforce\s+\d{3}", re.I)
-_NEW_CARD = re.compile(r"\brtx\b|\brx\s?[6-9]\d{3}\b|\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}\b", re.I)
+_NEW_CARD = re.compile(r"\brtx\b|\brx\s?[6-9]\d{3}\b|\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,3}m?\b", re.I)
+# Names decided before the rules above. Panther Lake's integrated graphics are called Arc B370 and Arc B390, also
+# with "Pro" (pci.ids "Panther Lake [Arc B390]", "Panther Lake [Arc Pro B390]"; no other numbers). Strix Halo's Radeon 8050S / 8060S count as discrete for the defaults
+# (lspci "Radeon Graphics / Radeon 8050S Graphics / Radeon 8060S Graphics", Windows "AMD Radeon(TM) 8060S Graphics"),
+# and so does a Navi chip whatever its bracketed name says (lspci "Navi 33 [Radeon Graphics]", parse_lspci).
+# The revision of these rules: launcher.json keeps the specs detected with an older one (Config.detect_specs detects
+# them once again). 1: up to 0.5.0. 2: Arc A-M laptop cards discrete, lspci's Phoenix, HawkPoint and Krackan2
+# integrated, the names below (#640).
+RULES = 2
+_INTEGRATED_ARC = re.compile(r"\barc(?:\(tm\))?\s+(?:pro\s+)?b3[79]0\b", re.I)
+_STRIX_HALO = re.compile(r"\bradeon(?:\(tm\))?\s+80[56]0s\b", re.I)
+_NOT_INTEGRATED = re.compile(_STRIX_HALO.pattern + r"|\bnavi\s?\d+\b", re.I)
+
+
+def strix_halo(name: str) -> bool:
+    """Strix Halo's graphics (Radeon 8050S / 8060S): the APU itself, so a Vulkan device of the PC says nothing else."""
+    return bool(_STRIX_HALO.search(name or ""))
+
+
+def named(name: str):
+    """True / False when the name alone decides (the names above), else None."""
+    if _NOT_INTEGRATED.search(name or ""):
+        return False
+    if _INTEGRATED_ARC.search(name or ""):
+        return True
+    return None
 
 
 def is_integrated(vendor: str, name: str, vram_gb: float = 0.0):
@@ -107,6 +134,8 @@ def is_integrated(vendor: str, name: str, vram_gb: float = 0.0):
         return True
     if vendor == gpu.NVIDIA:
         return False
+    if named(n) is not None:
+        return named(n)
     if _INTEGRATED_NAME.search(n) and not _INTEL_DISCRETE.search(n) and not _NEW_CARD.search(n):
         return True
     if vendor == gpu.INTEL:
@@ -144,17 +173,43 @@ def gpu_tier(s: Specs) -> str:
     whatever its memory. high: 8 GB or more on a newer card (RTX, RX 6000+, Arc). Without the memory size the
     name decides (never above mid, as the memory is not known); a name that says nothing is unknown."""
     name = s.gpu_name or ""
-    if s.integrated is True or (s.integrated is None and _INTEGRATED_NAME.search(name)):
+    if integrated_graphics(s):
         return LOW
     if s.vram_gb > 0:
         if s.vram_gb < 3.5:
-            return LOW
+            # Strix Halo's memory is the system's: a small carve-out says nothing about it (no low tier, #640)
+            return MID if _STRIX_HALO.search(name) else LOW
         if s.vram_gb < 7.5 or _OLD_CARD.search(name):
             return MID
         return HIGH
     if _OLD_CARD.search(name) or _NEW_CARD.search(name):
         return MID
     return UNKNOWN
+
+
+def integrated_graphics(s: Specs) -> bool:
+    """The card the game would use (detect: discrete before integrated) is integrated graphics, a Steam Deck's
+    too: the detected flag, else its name when the flag is unknown. False when nothing is known."""
+    if named(s.gpu_name) is not None:
+        return named(s.gpu_name)
+    return s.integrated is True or (s.integrated is None and bool(_INTEGRATED_NAME.search(s.gpu_name or "")))
+
+
+# Integrated graphics start with Scene anti-aliasing Off (#640): a new launcher.json and Reset settings (recommended,
+# whatever the vendor chosen, as the 540p 3D scene) and "Use the recommended settings for this card"
+# (Config.card_settings) set it; a player's launcher.json is never changed. The measurements and their conditions are in
+# docs/perf.md ("Scene anti-aliasing Off by default on integrated graphics"). The edges are rougher.
+INTEGRATED_SETTINGS = {"scene_msaa": "off"}
+SCENE_AA_PATH = "Settings > Graphics > Picture > Scene anti-aliasing (MSAA)"
+# What the recommended settings hold, true whatever the player's own value is now.
+INTEGRATED_SUMMARY = ("On integrated graphics also Scene anti-aliasing (MSAA) Off: faster, with rougher edges. "
+                      f"To change it: {SCENE_AA_PATH}.")
+# The same in short, for a "Recommended:" line that already has the Intel driver sentence: that line stays within
+# four lines at a 900x620 window (a 10th generation UHD on a Vulkan 1.2 driver: 377 characters).
+INTEGRATED_SUMMARY_SHORT = "Scene anti-aliasing (MSAA) Off."
+# The card area with "Other / not sure" (no preset): a new launcher.json and Reset still set it there.
+INTEGRATED_DEFAULTS_NOTE = ("On integrated graphics they include Scene anti-aliasing (MSAA) Off: faster, with rougher "
+                            f"edges. To change it: {SCENE_AA_PATH}.")
 
 
 def entry_card(s: Specs) -> bool:
@@ -238,6 +293,9 @@ def parse_nvidia_smi(text: str):
     return out
 
 
+_GENERIC_BRACKET = re.compile(r"\s*(?:radeon|intel|intel xe|arc xe|xe) graphics\s*", re.I)
+
+
 def parse_lspci(text: str):
     """{PCI slot: name} for the display controllers in `lspci -mm`; the bracketed marketing name wins
     ('Navi 48 [Radeon RX 9070/9070 XT]' -> 'Radeon RX 9070/9070 XT')."""
@@ -250,7 +308,11 @@ def parse_lspci(text: str):
         if len(cells) < 4 or not re.search(r"vga|3d controller|display controller", cells[1], re.I):
             continue
         m = re.search(r"\[([^\]]+)\]", cells[3])
-        out[re.sub(r"^[0-9a-f]{4}:(?=\S+:)", "", cells[0])] = m.group(1) if m else cells[3]
+        # a bracket with only a generic name keeps the chip's codename, which decides: "Navi 33 [Radeon Graphics]",
+        # "DG2 [Intel Xe Graphics]", "DG2 [Arc Xe Graphics]" and "Battlemage G21 [Intel Graphics]" are discrete cards,
+        # "Granite Ridge [Radeon Graphics]" and "Lunar Lake [Intel Graphics]" integrated graphics
+        keep = not m or _GENERIC_BRACKET.fullmatch(m.group(1))
+        out[re.sub(r"^[0-9a-f]{4}:(?=\S+:)", "", cells[0])] = cells[3] if keep else m.group(1)
     return out
 
 
@@ -295,6 +357,21 @@ def linux_cards(sysfs: str = "/sys", lspci_text: str = "", smi_text: str = ""):
             c.name = gpu.LABELS[c.vendor] + " graphics"
         c.integrated = is_integrated(c.vendor, c.name, c.vram_gb)
     return cards
+
+
+def vendor_fallback_name(name: str) -> bool:
+    """The name is only the card's vendor ("Intel graphics"): what linux_cards gives when lspci found no card name.
+    (Windows gives an empty name instead when its video controller query answers nothing: parse_powershell.)"""
+    return (name or "").strip() in {f"{label} graphics" for label in gpu.LABELS.values()}
+
+
+def lost_detection(found: Specs, stored: Specs) -> bool:
+    """A detection that should not replace the stored specs: it found nothing, or no card name (or only its vendor)
+    where a real card name was stored (one query failed while the CPU and RAM ones answered)."""
+    if not found.known():
+        return True
+    had_card = bool(stored.gpu_name) and not vendor_fallback_name(stored.gpu_name)
+    return had_card and (not (found.gpu_name or "").strip() or vendor_fallback_name(found.gpu_name))
 
 
 def best_card(cards):
@@ -663,7 +740,10 @@ def warnings(s: Specs, settings: dict) -> list:
     if g == LOW and settings.get("present_effect") == "fsr3":
         out.append(Warn("present_effect", f"AMD FSR 3 is heavy for {_gpu_label(s)}; AMD FSR 1 costs far less.",
                         {"present_effect": "fsr"}))
-    if g == LOW and settings.get("forza_antialiasing") in ("smaa", "fsr3_native"):
+    from . import fsr3
+    # not FSR Native AA that starts with the game's own anti-aliasing anyway (#1180)
+    if g == LOW and settings.get("forza_antialiasing") in ("smaa", "fsr3_native") and \
+            not fsr3.native_aa_fallback(settings):
         out.append(Warn("forza_antialiasing", f"This anti-aliasing is an extra pass on every frame, and "
                         f"{_gpu_label(s)} has little to spare; the game's own is cheaper.",
                         {"forza_antialiasing": "game"}))
@@ -721,10 +801,11 @@ def world_detail_text(s: Specs, offer: dict, also: bool = False) -> str:
 
 def recommended(s: Specs, settings: dict, vendor: str = "") -> dict:
     """The settings a new launcher.json should have for this PC, applied on top of the vendor's preset:
-    only the values that differ from `settings`. High-end graphics also get HIGH_WORLD_DETAIL. The frame rate may only go below the vendor's; a value the
+    only the values that differ from `settings`. High-end graphics also get HIGH_WORLD_DETAIL, integrated graphics
+    INTEGRATED_SETTINGS. The frame rate may only go below the vendor's; a value the
     vendor's known problems reject is left out."""
     g, c = gpu_tier(s), cpu_tier(s)
-    want = {}
+    want = dict(INTEGRATED_SETTINGS) if integrated_graphics(s) else {}
     if c in FPS_BY_CPU:
         want["frame_rate"] = min(FPS_BY_CPU[c], _int(settings.get("frame_rate"), 60))
     if g in SCALE_BY_GPU:
