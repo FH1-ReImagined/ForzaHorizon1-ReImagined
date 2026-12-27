@@ -239,7 +239,10 @@ bool ShouldHideDrivingHudCommandBuffer() {
 }
 
 extern "C" REX_FUNC(OriginalFfcbConsume);
+<<<<<<< HEAD
 
+=======
+>>>>>>> 9b5ea9a2c9f888e24b5a2a5f089632788bdc6ca3
 extern "C" REX_FUNC(OriginalSlotWait);
 extern "C" REX_FUNC(RawWait);
 extern "C" REX_FUNC(SetEventHandle);
