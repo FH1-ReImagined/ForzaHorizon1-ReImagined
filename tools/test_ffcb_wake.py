@@ -34,6 +34,9 @@ namespace forza::render_hold {
   void WorkerWaitBegin() { ++begins; }
   void WorkerWaitEnd() { ++ends; }
 }
+namespace forza {
+bool DrivingHudHidden() { return false; }
+}
 '''
 TESTS = r'''
 uint8_t memory[65536]{};
