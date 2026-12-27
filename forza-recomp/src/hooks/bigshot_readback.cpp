@@ -39,6 +39,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <thread>
 
@@ -133,21 +134,32 @@ extern "C" REX_FUNC(BigShotStart) {
     g_set = true;
     generation = ++g_generation;
     held = HoldSceneLayer(true);
+    // The time limit, made under the lock (#1188): when no thread can be made the hold is undone
+    // as BigShotEnd does, and the Big Shot is taken without it.
+    try {
+      std::thread([generation] {
+        std::this_thread::sleep_for(kLimit);
+        std::lock_guard lock(g_mutex);
+        if (g_set && g_generation == generation) {
+          SetRange(0);
+          HoldSceneLayer(false);
+          g_set = false;
+          REXLOG_WARN("Big Shot: no end after {} minutes; front buffer readback back to normal",
+                      std::chrono::duration_cast<std::chrono::minutes>(kLimit).count());
+        }
+      }).detach();
+    } catch (const std::exception&) {  // std::system_error, or std::bad_alloc for its state
+      SetRange(0);
+      HoldSceneLayer(false);
+      g_set = false;
+      REXLOG_WARN("Big Shot: no thread could be made for its time limit; its tiles are taken "
+                  "without the front buffer readback");
+      return;
+    }
   }
   REXLOG_INFO("Big Shot: the front buffers ({:08X}, {} bytes) are copied back for its tiles{}",
               uint32_t(range >> 32), uint32_t(range),
               held ? "; its frames keep to the scene layer" : "");
-  std::thread([generation] {
-    std::this_thread::sleep_for(kLimit);
-    std::lock_guard lock(g_mutex);
-    if (g_set && g_generation == generation) {
-      SetRange(0);
-      HoldSceneLayer(false);
-      g_set = false;
-      REXLOG_WARN("Big Shot: no end after {} minutes; front buffer readback back to normal",
-                  std::chrono::duration_cast<std::chrono::minutes>(kLimit).count());
-    }
-  }).detach();
 }
 
 extern "C" REX_FUNC(OriginalBigShotEnd);

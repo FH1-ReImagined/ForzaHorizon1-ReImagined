@@ -4,6 +4,7 @@
 #include "native_quit_flow.h"
 #include "fh1_menu_widgets.h"
 #include "fh1_pause_actions.h"
+#include "close_watchdog.h"
 #include "../kernel/live.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -150,6 +151,8 @@ extern "C" REX_FUNC(sub_827041C8){
 }
 extern "C" REX_FUNC(sub_82583868){
   using namespace forza::native_quit;
+  // Every profile save, not only the quit's: a stuck close waits for it (close_watchdog.h).
+  forza::close_watch::SaveScope saving;
   if(!manager_generation){__imp__sub_82583868(ctx,base);return;}
   const auto profile=ctx.r3.u32,volume=profile?Read(base,profile+28):0;
   bool track=false;
@@ -161,6 +164,8 @@ extern "C" REX_FUNC(sub_82583868){
 }
 extern "C" REX_FUNC(sub_82D228C8){
   using namespace forza::native_quit;
+  // Every content volume commit (close_watchdog.h).
+  forza::close_watch::SaveScope saving;
   if(!profile_generation){__imp__sub_82D228C8(ctx,base);return;}
   const auto volume=ctx.r3.u32;bool track=false;
   if(profile_generation){std::lock_guard lock(mutex);track=flow.Commit(profile_generation,profile_token,volume,ctx.r4.u32);}

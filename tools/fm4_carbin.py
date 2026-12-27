@@ -31,10 +31,30 @@ re-baked the rest). Wheel models' 16-byte morphs are the same in both games.
 `stripped_` companion of an FH1 file (every buffer without its data, as the
 game's own `stripped_*.carbin` files are). Standard library only.
 """
+import re
 import struct
 import zlib
 
 TAIL = bytes.fromhex("000000010000000000000001000000000000000100000000")
+
+
+# The lamps that follow the headlight switch (#774). FM4 has no night: its head_light technique
+# never lights and tail_light lights with the brake only. FH1 gives the lamps in the headlight
+# and tail light parts techniques of its own, which do; a brake light elsewhere (trunk, wing,
+# body) stays tail_light there too. Not a pop-up headlight's lowered position.
+HEAD_PART = re.compile(r"(?i)headlight[LR](?!.*down)")
+TAIL_PART = re.compile(r"(?i)taillight[LR]")
+TAIL_LAMP = "taillight2S"
+
+
+def night_lamp(section, material, head):
+    """The FH1 technique of an FM4 lamp mesh, or None to keep it. head: the headlights' one."""
+    material = material.lower()
+    if material == "head_light" and HEAD_PART.match(section):
+        return head
+    if material in ("tail_light", "tail_light_lod0") and TAIL_PART.match(section):
+        return TAIL_LAMP
+    return None
 
 
 class CarbinError(ValueError):
@@ -69,6 +89,8 @@ class _Converter:
         self.seed = key_seed
         self.strip = strip
         self.lights = lights
+        self.part = ""
+        self.materials = []  # (section, technique, offset of its name in the file read)
         self.nkey = 0
         self.vertex_buffers = 0
 
@@ -105,7 +127,7 @@ class _Converter:
         out_stride = stride
         if vertex and stride == 32:
             out_stride = 28
-            if has_data:
+            if has_data and not self.strip:
                 data = repack_vertices(data, count)
         elif vertex and stride not in (0, 28):
             raise CarbinError("vertex stride %d at 0x%x" % (stride, self.r.o))
@@ -149,6 +171,7 @@ class _Converter:
         n = self.u32()
         if n > 4096:
             raise CarbinError("bad material name length at 0x%x" % (self.r.o - 4))
+        self.materials.append((self.part, self.r.d[self.r.o:self.r.o + n].decode("latin-1"), self.r.o))
         self.copy(n)
         self.copy(12)  # LOD, primitive, MaterialIndex
         self.u32()  # UnpackingData version
@@ -174,6 +197,7 @@ class _Converter:
         self.u32()  # model part version
         n = self.u32()
         self.copy(n)  # name
+        self.part = bytes(self.out[len(self.out) - n:]).decode("latin-1")
         self.vertex_buffer(vertex=True)
         self.u32()  # mesh array version
         for _ in range(self.u32()):
@@ -293,6 +317,21 @@ def convert(data, key_seed, lights=b"\0\0\0\0"):
     if isinstance(key_seed, str):
         key_seed = key_seed.encode()
     return _Converter(data, key_seed, lights=lights).run()
+
+
+def night_lamps(data, head):
+    """(an FM4 model with its head and tail lamps given FH1's techniques (night_lamp), the set of
+    techniques given). head: the headlights' one, "oldhead", "hidhead" or "xenonhead"."""
+    c = _Converter(data, b"", strip=True)
+    c.run()
+    out, done, lamps = [], 0, set()
+    for part, material, at in c.materials:
+        lamp = night_lamp(part, material, head)
+        if lamp:
+            lamps.add(lamp)
+            out += [data[done:at - 4], struct.pack(">I", len(lamp)), lamp.encode()]
+            done = at + len(material)
+    return b"".join(out + [data[done:]]), lamps
 
 
 def set_lights(data, lights):

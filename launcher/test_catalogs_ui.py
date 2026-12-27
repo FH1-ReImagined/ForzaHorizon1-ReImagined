@@ -84,6 +84,26 @@ class CatalogUITests(unittest.TestCase):
         self.wait_done()
         self.assertEqual(self.page.model.rowCount(), 2)
 
+    @unittest.skipIf(os.name == 'nt', 'a Windows folder name cannot hold < or >')
+    def test_a_catalog_folder_named_like_html_shows_as_written(self):
+        from test_plain_text import shown
+        self.source = self.source.rename(self.root/'<b>Shared &amp; LivCatalog')
+        self.load()
+        self.assertEqual(shown(self.page.source.toolTip()), str(self.source))
+
+    @unittest.skipIf(os.name == 'nt', 'a Windows folder name cannot hold < or >')
+    def test_design_titles_and_creators_show_as_written_in_the_grid_tooltips(self):
+        from test_plain_text import outside_text_problems, outside_texts, shown
+        title, creator = '<b>Big design', '<i>Sam &amp; Kim'
+        item = self.source/'1293'/'Fixture design'
+        (item/'Original Creator.owner').rename(item/f'{creator}.owner')
+        item.rename(item.parent/title)
+        self.load()
+        tips = [self.page.model.index(r, 0).data(Qt.ToolTipRole) for r in range(self.page.model.rowCount())]
+        self.assertIn(f'{title}\nCreator: {creator}', [shown(t) for t in tips])
+        self.assertGreater(outside_texts(self.page, (title, creator)), 0)
+        self.assertEqual(outside_text_problems(self.page, (title, creator)), [])
+
     def test_navigation_keeps_gallery_and_about_routes(self):
         from forza_launcher.ui.catalogs import CATALOG_PAGE_ID
         # Library in the sidebar, then its Designs & vinyls tab.

@@ -177,3 +177,47 @@ def configure(cfg, env: dict, args: list, notes: list, in_flatpak=None, home=Non
             args.append(f"--{key}={value}")
     notes.append(f"VR headset: {MODES[chosen]}. Start your VR app and connect the headset "
                  f"before the game; without them it starts on the screen only ({LOG_HINT}).")
+
+
+# The in-game Graphics rows a VR start can set as arguments, as launcher settings (ingame.py).
+IN_GAME_ROWS = ("frame_rate", "resolution_scale")
+
+
+def forced_rows(cfg, argv) -> dict:
+    """The in-game Graphics rows this VR start sets for itself (configure: 72 fps, render scale 2), as the
+    launcher settings they import as. The screen's Save stores them like a choice of the player's; the import
+    leaves them out, as it does Battery saver's (#1092). With a separate anti-aliasing method the screen shows
+    the scene scale instead of render scale (fh1_scene_720p_native_hud): the render scale is not VR's there.
+    `argv`: the start's command line."""
+    args = []
+    configure(cfg, {}, args, [], in_flatpak=False, environ={}, session=True)
+    ours = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+    rows = {k: int(ours[k]) for k in IN_GAME_ROWS if ours.get(k, "").isdigit()}
+    if "--fh1_scene_720p_native_hud=true" in argv:
+        rows.pop("resolution_scale", None)
+    return rows
+
+
+def forget_applied(cfg, log=print) -> bool:
+    """The game of a VR start ended and the window took its in-game Save in (#1092): the record of the values the
+    start set (forced_rows) is not needed any more, so a later Save of 72 fps or render scale 2 made in a game
+    started without the launcher is the player's choice. Kept while that Save still waits (its import failed, or
+    the file could not be read), for the import that takes it in later. True when it was cleared."""
+    if not cfg.d["vr"].get("applied"):
+        return False
+    from . import ingame
+    try:
+        _raw, stamp = ingame._read_pending(cfg.data_home() / ingame.FILENAME)
+    except FileNotFoundError:
+        stamp = None
+    except (OSError, ValueError):
+        return False
+    # The Save's stamp: taken in, its settings applied and only the file's cleanup left, or not valid at all.
+    if stamp is not None and cfg.d.get("last_graphics_import", "") not in (stamp, f"cleanup:{stamp}"):
+        return False
+    cfg.d["vr"]["applied"] = None
+    try:
+        cfg.save()
+    except OSError as e:
+        log(f"could not save launcher.json: {e}")
+    return True

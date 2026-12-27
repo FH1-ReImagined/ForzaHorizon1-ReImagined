@@ -237,7 +237,7 @@ def duplicates(repo):
             clash = [p for p in places
                      if any(q is not p and not (q[0] == p[0] and exclusive(p[3], q[3])) for q in places)]
             if clash:
-                found.append((name, [(str(w), l) for _, w, l, _ in clash]))
+                found.append((name, [(w.as_posix(), l) for _, w, l, _ in clash]))
         if found:
             report[flavour] = found
     return report

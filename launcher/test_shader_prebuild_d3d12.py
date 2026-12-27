@@ -231,6 +231,38 @@ class OfferTests(Base):
         self.assertEqual(SP.backend(plan), "d3d12")
         self.assertEqual(SP.render_target_path(plan, cfg.gpu_vendor()), "rov")
         self.assertEqual(SP.status(plan, vendor=cfg.gpu_vendor())[0], "none")
+        # The launcher chose Direct3D 12 there: "Recommended" until the first prebuild (#725)
+        with mock.patch.object(gpu, "IS_WINDOWS", True):
+            self.assertTrue(cfg.d3d12_for_intel_driver())
+            state, text = SP.status(plan, vendor=cfg.gpu_vendor(), recommend_first=cfg.d3d12_for_intel_driver())
+        self.assertEqual(state, "recommended")
+        self.assertTrue(text.startswith(SP.D3D12_INTEL_FIRST), text)
+
+    def test_recommended_before_the_first_prebuild_only_when_asked(self):
+        """recommend_first (the Direct3D 12 the launcher chose for the Intel Vulkan driver) turns 'none' into
+        'recommended' with the measured reason; a done, stale or unavailable step and Vulkan are unchanged."""
+        plan = plan_in(self.tmp, "--gpu_vendor=intel")
+        write_store(plan, "rov", record(1, 2))
+        none_state, none_text = SP.status(plan, vendor="intel")
+        self.assertEqual(none_state, "none")
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True),
+                         ("recommended", f"{SP.D3D12_INTEL_FIRST} {none_text}"))
+        self.assertEqual(SP.D3D12_INTEL_FIRST, (
+            "Direct3D 12 is set on this PC's Intel graphics. On our 10th generation Intel UHD test laptop, "
+            "with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from an empty shader "
+            "cache without the prebuild, and started in all 6 with it."))     # what was measured (#725), nothing more
+        empty = plan_in(self.sub("empty"), "--gpu_vendor=intel")      # nothing to prebuild yet
+        self.assertEqual(SP.status(empty, vendor="intel", recommend_first=True)[0], "unavailable")
+        self.ship("rov", record(1, 2))
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True)[0], "recommended")
+        self.stamp(plan)
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True)[0], "done")
+        self.drivers = [("Intel(R) UHD Graphics", r"PCI\VEN_8086&DEV_9BC4", "31.0.101.2141")] + DRIVERS[1:]
+        self.assertEqual(SP.status(plan, vendor="intel", recommend_first=True),
+                         ("stale", "Your graphics driver changed since the last prebuild."))
+        vulkan = plan_in(self.tmp, "--gpu_backend=vulkan")
+        self.assertEqual(SP.status(vulkan, recommend_first=True), SP.status(vulkan))     # Vulkan's step is its own
+        self.assertEqual(SP.status(plan, "Rebuild needed", recommend_first=True), ("rebuild", "Rebuild needed"))
 
 
 class StaleTests(Base):
