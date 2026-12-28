@@ -926,10 +926,14 @@ def _take_render(cfg, group, news=None, written=None):
         return {}, {}, set()
     news = set(rows) if news is None else set(news) & set(rows)
     written = written or {}
-    pair = ("upscaler", "anti_aliasing")
-    own = set(pair) if all(row in rows for row in pair) and _launchers_own(written, rows, pair) else set()
-    news -= own
     dlss_ok = _dlss_ok(cfg)
+    pair = ("upscaler", "anti_aliasing")
+    # (only while the launcher still writes that value for them: a fallback it no longer runs, 1440p again, is no
+    # longer its own; then the file's value is a Save's when it is news, and else the launcher's change goes in)
+    wanted = file_rows(cfg.settings, dlss_ok)
+    own = set(pair) if all(row in rows and rows[row] == wanted.get(row) for row in pair) and \
+        _launchers_own(written, rows, pair) else set()
+    news -= own
     changes, rejected = translate_partial({"version": 1, "settings": rows}, cfg.settings, None,
                                           dlss_ok=dlss_ok or cfg.gpu_vendor() != gpu.NVIDIA)
     held = {k: r for k, r in rejected if k in rows}
@@ -997,12 +1001,13 @@ def import_pending(cfg, log=print, on_error=None):
         record = first_record(cfg)
     elif switched:
         # Another data folder (Setup's move, which copies the file, or a folder of its own): a row its file holds
-        # otherwise than the launcher last saw it is what the game runs there (the file wins); a row it holds as the
+        # otherwise than the launcher last saw it is what the game runs there (the file wins), and so is every row of
+        # a file that lacks a row the launcher saw (another file, or one written anew); a row it holds as the
         # launcher last saw it (a copy) is no Save, so the launcher's value stands, and a change of its own still
         # waiting goes in (#1249's sixth review: a move changes no setting the player did not change). The marks of
         # the other file's versions go; its held rows are looked at again.
         record = {**{k: v for k, v in record.items() if k not in ("unseen", "observed", "look_failed")},
-                  "folder": _folder(cfg), "stamp": UNKNOWN, "moved": True}
+                  "folder": _folder(cfg), "stamp": UNKNOWN, "moved_from": record.get("stamp")}
     if switched:
         cfg.d["last_graphics_import"] = ""   # as the first start: what the other folder's file held says nothing here
     pending = cfg.data_home() / FILENAME
@@ -1108,8 +1113,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     for row, value in (record.get("observed") or {}).items():
         if row in managed and managed[row] != value and new_file:
             news[row] = managed[row]   # changed since the launcher last saw the file (a write found it so)
-    if raw is not None and isinstance(known, dict) and any(k not in managed for k in known) and \
-            not record.get("moved"):   # (another folder's file lacking a row says nothing of this one)
+    if raw is not None and isinstance(known, dict) and any(k not in managed for k in known):
         # Rows the file held are gone: it was replaced (deleted or damaged, then a Save wrote it anew), so every row
         # in it is that Save's, newer than a change still waiting; but not newer than a change marked against this
         # very file (made after a look that could not read it: that Save was there already).
@@ -1222,7 +1226,8 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         if result == "ok":
             file_stamp = new_stamp if new_stamp is not None else "written"
             file_rows_now = {k: v for k, v in (merged or {}).items() if k in ROWS}
-            if new_file and raw is not None and record.get("stamp") != UNKNOWN and not older_launcher:
+            looked = record.get("moved_from", record.get("stamp"))   # (a move: the stamp the other folder's had)
+            if raw is not None and stamp != looked and looked != UNKNOWN and not older_launcher:
                 # The file moved while these changes waited, and the Save left their rows as the change found them:
                 # written now. The launcher can't tell that Saves changed such a row away and back (a known
                 # window): said, so the player can set it again.

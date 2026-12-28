@@ -1993,9 +1993,9 @@ class RoundSevenTests(RecordBase):
         self.take_in()
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
 
-    def test_a_move_to_a_folder_whose_file_lacks_a_row_keeps_a_waiting_change(self):
-        # The other folder's file lacks a row this one had: that says nothing of a Save there. Its Frame rate is the
-        # one the launcher last saw, so the launcher's waiting 90 goes in.
+    def test_a_move_to_a_folder_whose_file_lacks_a_row_takes_its_rows_in(self):
+        # The other folder's file lacks a row this one had: it is another file, or one written anew, so each of its
+        # rows is what the game runs there (the file wins), also a Frame rate that holds what the launcher last saw.
         self.game_save(frame_rate="60", world_car_detail="ultra")
         self.take_in()
         self.cfg.settings["frame_rate"] = 90
@@ -2013,10 +2013,39 @@ class RoundSevenTests(RecordBase):
         self.cfg.advanced["data_root"] = str(other)
         self.cfg.save()
         self.take_in()
-        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertEqual(self.cfg.settings["frame_rate"], 60)
         self.file = other / ingame.FILENAME
-        self.assertEqual(self.rows(), {"frame_rate": "90"})
+        self.assertEqual(self.rows(), {"frame_rate": "60"})
         self.assert_agree()
+
+    def test_a_move_says_when_a_waiting_change_goes_over_saves_made_since(self):
+        # 90 waits (locked); the game Saves 120, then 60 (away and back); Setup's move copies that file (same bytes
+        # and time): the copy is not the file the launcher last saw, so writing 90 there is said.
+        import shutil
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.cfg.settings["frame_rate"] = 90
+        real = config_mod._atomic_write
+
+        def locked(path, text, **kwargs):
+            if Path(path).name == ingame.FILENAME:
+                raise PermissionError(13, "locked")
+            return real(path, text, **kwargs)
+        with patch.object(config_mod, "_atomic_write", side_effect=locked):
+            self.cfg.save()
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60")
+        other = self.root / "G"
+        other.mkdir()
+        shutil.copy2(self.file, other / ingame.FILENAME)
+        self.cfg.advanced["data_root"] = str(other)
+        self.cfg.save()
+        notes = []
+        ingame.import_pending(self.cfg, notes.append, self.fail)
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.assertTrue(any("it is written now (Frame rate 90 over 60)" in n for n in notes), notes)
+        self.file = other / ingame.FILENAME
+        self.assertEqual(self.rows()["frame_rate"], "90")
 
     def test_a_waiting_preset_goes_in_as_the_launcher_holds_it_after_a_save_of_the_pair(self):
         # Resolution preset 1440p waits (the file locked); the game's Save turns FSR 3 on (the pair, with Output as it
@@ -2063,6 +2092,20 @@ class RoundSevenTests(RecordBase):
         self.game_save(upscaler="off", anti_aliasing="game", output="720p")
         self.take_in()
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assert_agree()
+
+    def test_a_fallback_the_launcher_no_longer_writes_is_not_its_own(self):
+        # The fallback's Game MSAA at 720p; the file damaged; Resolution preset 1440p in the launcher (FSR Native AA
+        # runs there: no fallback now); the game's Save replaces the file with Game MSAA picked there: the player's.
+        self.native_aa_at_720p()
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")
+        self.take_in(quiet=True)
+        self.cfg.settings["resolution"] = "1440p"
+        self.cfg.save()
+        self.file.unlink()
+        self.game_save(output="1440p", upscaler="off", anti_aliasing="game")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["forza_antialiasing"]), ("1440p", "game"))
         self.assert_agree()
 
     def test_a_save_that_picks_another_anti_aliasing_is_the_players(self):
