@@ -934,7 +934,8 @@ def _take_render(cfg, group, news=None, written=None):
     sets only the setting it stands for in the mode the take-in leaves (_output_key); the other output settings keep
     their values. A Save that changed the pair stores Output with it (graphics_menu_save.h WithPairedRows: the next
     start runs the new mode at the output the Save applied), so Output is taken in then too, also at the value it
-    had. SMAA runs at the output's own scale whatever MSAA scene resolution says, so a launcher Render scale
+    had: only when the pair is taken in now (a Save's, or a held one a start runs again), not while it stays held
+    (FSR 1, DLSS on a card without it): a held pair brings no Output in at every look. SMAA runs at the output's own scale whatever MSAA scene resolution says, so a launcher Render scale
     Play doesn't run SMAA at (4 to 8) becomes that scale when a Save picks SMAA."""
     rows = {k: v for k, v in group.items() if k in RENDER}
     if not rows:
@@ -965,7 +966,8 @@ def _take_render(cfg, group, news=None, written=None):
     taken = {k: v for k, v in changes.items() if k in PAIR_SOURCES} if news & {"upscaler", "anti_aliasing"} else {}
     if "resolution_scale" in news and "resolution_scale" in changes:
         taken["resolution_scale"] = changes["resolution_scale"]
-    if ("output" in news or news & {"upscaler", "anti_aliasing"}) and "output" in rows and "output" not in held:
+    pair_taken = bool(news & {"upscaler", "anti_aliasing"}) and not held.keys() & {"upscaler", "anti_aliasing"}
+    if ("output" in news or pair_taken) and "output" in rows and "output" not in held:
         taken[_output_key({**cfg.settings, **taken}, dlss_ok, rows["output"])] = rows["output"]
     after = {**cfg.settings, **taken}
     if after.get("forza_antialiasing") == "smaa" and after.get("resolution_scale", 1) not in (1, 2, 3) and \
@@ -1166,8 +1168,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
             news.setdefault(k, managed[k])
         for k in own:
             news.pop(k, None)   # the launcher's own value: a change of the launcher waiting for that row goes in
-        if not group_held:
-            settled = set(was_held) & set(RENDER)
+        settled = (set(was_held) & set(RENDER)) - set(group_held)   # (held before, not now: no old reason stays)
     # The other rows: one the start applies is taken in; one it refuses stays, noted.
     if older_launcher:
         # What that launcher held then: a value the game refuses too (the rows it kept) stays, noted; a row it holds

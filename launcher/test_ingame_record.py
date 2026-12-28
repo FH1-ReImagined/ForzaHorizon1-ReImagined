@@ -2371,5 +2371,98 @@ class RoundEightTests(RecordBase):
         self.assertEqual(self.rows()["frame_rate"], "90")
 
 
+class RoundNineTests(RecordBase):
+    """A held pair (FSR 1 saved in the game, DLSS on a card without it) brings no Output in at later looks: only a
+    pair a Save changed does. Held rows whose group's reason changed keep no old reason."""
+
+    lock_writes = RoundEightTests.lock_writes
+
+    def held_pair(self, kind):
+        if kind == "fsr1":
+            self.game_save(output="1080p", upscaler="fsr1_quality", anti_aliasing="integrated")
+        else:
+            self.game_save(output="1080p", upscaler="quality", anti_aliasing="integrated")
+        self.take_in(quiet=True)
+        self.assertEqual(set(self.cfg.d["graphics_rows"]["held"]), {"upscaler", "anti_aliasing"})
+
+    def dlss_card(self, supported):
+        self.cfg.gpu["vendor"] = "nvidia"
+        return [patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}),
+                patch.object(ingame.dlss, "supported", return_value=supported)]
+
+    def preset_change_stays(self, kind, how):
+        self.held_pair(kind)
+        if how == "a Save waits":
+            self.game_save(frame_rate="60")   # not looked at yet: the save looks at once
+            self.cfg.settings["resolution"] = "1440p"
+            self.cfg.save()
+        else:
+            self.cfg.settings["resolution"] = "1440p"
+            with self.lock_writes():
+                self.cfg.save()   # waits
+            self.take_in()
+        self.assertEqual(self.cfg.settings["resolution"], "1440p")
+        self.assertEqual(self.rows()["output"], "1440p")
+        self.assertEqual(self.play()["resolution"], "1440p")
+        self.take_in()   # a later look keeps it too
+        self.assertEqual((self.cfg.settings["resolution"], self.rows()["output"]), ("1440p", "1440p"))
+
+    def test_a_held_fsr1_pair_does_not_undo_a_preset_change(self):
+        for how in ("a Save waits", "the file locked"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.preset_change_stays("fsr1", how)
+
+    def test_a_held_dlss_pair_does_not_undo_a_preset_change(self):
+        for how in ("a Save waits", "the file locked"):
+            with self.subTest(how=how):
+                self.setUp()
+                patches = self.dlss_card(False)
+                for p in patches:
+                    p.start()
+                try:
+                    self.preset_change_stays("dlss", how)
+                finally:
+                    for p in patches:
+                        p.stop()
+
+    def test_a_held_dlss_pair_a_start_runs_again_brings_its_output(self):
+        # DLSS Quality saved at Output 1080p on an NVIDIA card without RTX: the pair is held (the preset takes the
+        # Output). The card then runs DLSS: the pair is taken in, and its Output is DLSS's now, as the Save stored it.
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"],
+                                        "fh1_output_resolution": schema.BY_KEY["fsr3_output_resolution"]}):
+            self.cfg.gpu["vendor"] = "nvidia"
+            self.cfg.settings["fh1_output_resolution"] = "1440p"
+            with patch.object(ingame.dlss, "supported", return_value=False):
+                self.cfg.save()
+                self.held_pair("dlss")
+            with patch.object(ingame.dlss, "supported", return_value=True):
+                self.take_in()
+                self.assertEqual((self.cfg.settings["fh1_upscaler"], self.cfg.settings["fh1_output_resolution"]),
+                                 ("quality", "1080p"))
+                self.assertEqual(self.cfg.d["graphics_rows"]["held"], {})
+                self.assertEqual(self.rows()["output"], "1080p")
+
+    def test_held_rows_lose_a_reason_their_group_no_longer_has(self):
+        # A DLSS Save on an AMD card: all four rows held (needs an RTX card). Then an NVIDIA card without RTX: only
+        # the pair is held; Output and MSAA scene resolution run and keep no old note.
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}), \
+                patch.object(ingame.dlss, "supported", return_value=False):
+            self.cfg.gpu["vendor"] = "amd"
+            self.cfg.save()
+            self.game_save(output="1080p", upscaler="quality", anti_aliasing="integrated", resolution_scale="2")
+            self.take_in(quiet=True)
+            self.assertEqual(set(self.cfg.d["graphics_rows"]["held"]), set(ingame.RENDER))
+            self.cfg.gpu["vendor"] = "nvidia"
+            self.take_in(quiet=True)
+            self.assertEqual(set(self.cfg.d["graphics_rows"]["held"]), {"upscaler", "anti_aliasing"})
+            self.assertNotIn("resolution", ingame.in_game_notes(self.cfg))
+            self.assertNotIn("resolution_scale", ingame.in_game_notes(self.cfg))
+            self.cfg.settings["resolution"] = "1440p"
+            self.cfg.save()
+            self.take_in(quiet=True)
+            self.assertEqual((self.cfg.settings["resolution"], self.rows()["output"]), ("1440p", "1440p"))
+
+
 if __name__ == "__main__":
     unittest.main()
