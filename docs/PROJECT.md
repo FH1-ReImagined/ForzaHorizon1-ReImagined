@@ -151,19 +151,25 @@ Leaderboard screens, Windows and Steam Deck are not scripted: a hand run in the 
   (`sub_8270A560`, after its own checks) when the Paint Shop's paint job (mode 3) is drawn and its
   colour is not the one its draw sent the texture request with (a colour picked between the
   request and step 14 counts as not drawn). Checked (TU4, Linux, the test save): white/red,
-  red/grey, black/grey and black/red in the shop; black/red and white/red after Save, in free roam
-  and in the shop again; 12 stops after holding the d-pad through the list, all right, with 31
-  draws in which the colour changed between the request and step 14, each drawn again; a vinyl
-  layer kept when the paint job is drawn again; the Aventador's manufacturer paints; one-colour
-  paints in a fresh session (the body changes, no paint job is drawn again); the redraw runs on
-  the paint job's own thread; opening the shop again after Save draws nothing extra. Tests in
-  `tests/paint_shop_two_tone_test.cpp`. Not checked: Windows, NVIDIA, Direct3D 12, the MINI and
-  the Abarth in game (not in the test save), the Autoshow purchase colour screen (not reached),
-  the disc build (unchanged: the hooks are TU4 only). Answering No at "Would you like to save?"
-  after picking colours puts the body back but not the manufacturer colour index (stock game; a
-  later Save stores the last picked index): with this change the Paint Shop then shows the old
-  body with the last picked colour's stripes until the car leaves the shop, where the old paint
-  is back (stock shows the old stripes there); the saved file is the same as with stock.
+  red/grey, black/grey, black/red and red/silver in the shop; black/red and white/red after Save,
+  in free roam and in the shop again; stops after holding the d-pad through the list (12 with a
+  trace, 31 draws in which the colour changed between the request and step 14, each drawn again;
+  8 more on the final build), all right; a vinyl layer kept when the paint job is drawn again; the
+  Aventador's manufacturer paints; one-colour paints in a fresh session (the body changes, no
+  paint job is drawn again); the redraw runs on the paint job's own thread; opening the shop again
+  after Save draws nothing extra. Tests in `tests/paint_shop_two_tone_test.cpp`. Not checked:
+  Windows (cross-compiled only), NVIDIA, Direct3D 12, the MINI and the Abarth in game (not in the
+  test save), the Autoshow purchase colour screen (not reached), the disc build (unchanged: the
+  hooks are TU4 only). Answering No at "Would you like to save?" after picking colours puts the
+  body back but not the manufacturer colour index (stock game; a later Save stores the last picked
+  index). Saved data is the same as stock: from white/red, hovering red/silver, No, then a vinyl
+  added and saved, the .liv was byte for byte the same on both builds (index 2) and the car outside
+  the shop the same (white with silver stripes). The view after No is not: stock shows the old
+  stripes, this change the last picked colour's (what that later Save keeps). Showing the old
+  stripes needs a signal for No, which was not found: the No answer calls none of the colour list's
+  setter (`sub_825AA7E0`), the materials (`sub_826FC8F8`, `sub_825BF360`), the save
+  (`sub_825B5FF8`, reached from `sub_825B8388` on Yes), the redraw calls or the car's re-apply
+  byte, and the livery's first 0x800 bytes change only in the colour byte.
 
 - 2026-11-24: **Paint job detail 2x no longer crashes the game after the Race Central cutscene
   (#787, #779).** Reproduced with a copy of the paint job test save set to the Yellow wristband
