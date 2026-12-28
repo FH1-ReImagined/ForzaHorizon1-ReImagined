@@ -1723,8 +1723,24 @@ fixed depth and checks the rules after each step):
    another value the launcher replaces by a change of that row, or the take-in at a look completed it: the other row
    of the pair, the Render scale SMAA runs at, a pair only Play's flags carry that the file lacks). Reset all settings
    to defaults writes every row: it is the newest change of each.
-3. A Save's value is either what the game's start runs on this PC, and then the launcher takes it in (it is the
-   newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
+3. A look takes in only the rows a Save changed: a row whose value in the file differs from what the launcher last
+   wrote there or took in (a launcher.json of 0.5.0 or before has no record of that, so its first look takes every
+   row in, once). The other rows of the render group (Output, Upscaling, MSAA scene resolution, Anti-aliasing) only
+   decide whether the game's start runs the group: a Save of MSAA scene resolution alone sets Render scale and
+   nothing else. A new Output sets only the setting it stands for after the Save: FSR 3 output resolution with FSR 3,
+   the DLSS output with DLSS, else Resolution preset (an Output of 720p is always Resolution preset's); the other
+   output settings keep their values. The screen stores Output with the pair, so a Save that turns FSR 3 off in the
+   game with Output left as it was keeps the Resolution preset, and the file's Output follows it (the next start runs
+   that preset). A value the launcher wrote that is not the player's setting is kept in the record as written for
+   that setting (`written_for`): Play's fallback (FSR Native AA at Default, 720p or a typed size is written as Game
+   MSAA; a DLSS mode on a card known not to run it as Upscaling Off) and the pair FSR 3 or DLSS write with their own
+   anti-aliasing while the Anti-aliasing setting holds another method. While the file still holds that value, the
+   row is the launcher's on every path that takes rows in (the look after a Save, at the launcher's start, at once
+   in a save, after a data folder move, a file the game wrote anew), so the setting stays: back at 1440p, FSR Native
+   AA runs again. Every other row taken back gives the setting it came from; the record checks that at each write.
+   A record of an earlier version of this change (no `written_for`) makes it from its record of the file.
+   A Save's changed value is either what the game's start runs on this PC, and then the launcher takes it in (it is
+   the newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
    its row says "In game: ..." with the reason: ReGPU's FSR 1, a DLSS mode or DLAA on a PC without an RTX card on
    Windows (on one with it, Play sets NVIDIA's runtime up and runs the Save's DLSS), SMAA, FSR Native AA or DLAA on Direct3D 12 or with Ultrawide
    gameplay, FSR 3 or DLSS at an Output of 1280 x 720, a value the game does not offer. A Save of SMAA while the
@@ -1761,7 +1777,8 @@ fixed depth and checks the rules after each step):
    it takes that Save in and writes the change once. A change that can't reach the file now (locked, read-only,
    larger than 16 KB with rows edited in by hand, or another Save at that moment) waits: it is said in the status
    line by whichever page saved it, tried again at every look (the next change, Play, the game's exit also without
-   a Save), and a write that succeeds clears the warning. It is newer than what the file held for its rows when it
+   a Save), and a write that succeeds clears the warning. A Save of other rows of the render group does not undo a
+   waiting change of one of them: it goes in with the Save's rows, as the launcher holds it after taking them in. It is newer than what the file held for its rows when it
    was made; a Save made after it is newer. A Save that lands while the launcher writes counts as newer, unless the
    look before the change already found it there. A change made after a look that could not read the file is newer
    than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
@@ -1771,6 +1788,9 @@ fixed depth and checks the rules after each step):
    rows' "In game:" lines, as the window's own look says it. A save on a worker's thread (the custom radio build)
    makes no look at once: its change waits for the window's next look, and its warning reaches the status line on
    the window's thread.
+7. A setting changes only when the player changed it: in the launcher, or with a Save in the game that changed a
+   row it comes from (rule 3). A fallback or a row two settings make, written by the launcher, never becomes the
+   player's setting, and a data folder move changes no setting by itself.
 
 On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
 (the DLSS rows where the game's screen offers DLSS: Windows, an RTX card, NVIDIA's runtime, and Vulkan as the start
@@ -1780,13 +1800,17 @@ preset (then the output, Upscaling, Anti-aliasing and Render scale rows all go, 
 together), Render scale 4 to 8. The output row is the output the start reconstructs to: FSR 3 output resolution with
 FSR 3, the DLSS output with DLSS, else Resolution preset. The pair is written as Play runs it: DLSS on a card that runs
 it comes before FSR 3, FSR Native AA at 720p is written as Game MSAA (what Play runs there,
-`fsr3.native_aa_fallback`), and SMAA Play drops (Render scale 4 to 8) leaves the pair out; an Output or Render scale
+`fsr3.native_aa_fallback`; the setting stays FSR Native AA, rule 3), and SMAA Play drops (Render scale 4 to 8)
+leaves the pair out; an Output or Render scale
 change alone writes those rows. A damaged file, or one of another version, is neither written nor deleted: the
 status line says so once a window, launcher changes go into `forza.toml` only, and the game's next Save replaces
 it (every row of a file that replaced another is that Save's). The record starts from launcher.json's values when it
-loads, with no write. The file belongs to its data folder: when launcher.json is gone, or another data folder is
-chosen, the launcher takes that folder's file in (over a new profile's preset too) before it writes anything there,
-and the status line says so once; a folder without a file gets one only at the first launcher change there.
+loads, with no write. The file belongs to its data folder: when launcher.json is gone, the launcher takes that folder's file in (over a
+new profile's preset too) before it writes anything there, and the status line says so once. When another data
+folder is chosen, it looks at that folder's file before it writes anything there and takes in the rows it holds
+otherwise than the launcher last saw them (what the game runs there); a row it holds as the launcher last saw it (a
+copy, as Setup's move makes) is no Save, so the launcher's value stands and a change of its own still waiting goes
+in. A folder without a file gets one only at the first launcher change there, or for a pair only Play's flags carry.
 
 Known windows, which the rules can't close without a lock both programs take:
 - The game's Save merges its rows into the file as it read it just before; if the launcher writes in between, the
@@ -1813,6 +1837,9 @@ Known windows, which the rules can't close without a lock both programs take:
 - Reset all settings to defaults while a Save the launcher has not looked at yet holds a value the game does not
   offer: the save's look at once holds that row, so Reset does not write it, and it stays in the file with its "In
   game:" note. The game's start ignores such a value and runs the launcher's.
+- Two Saves in the game between two looks that change the pair away from the launcher's fallback and back to it
+  (Game MSAA, written for FSR Native AA at 720p): the file looks untouched there, so the setting stays FSR Native AA,
+  without a word. A single Save can't store the fallback's value as a change: the screen already shows it.
 - The launcher ended (End task, a crash, the PC shutting down) while a game it started runs: the record of that
   start's own values (Battery saver's, VR's) is kept until the next game exit or launcher start that takes the file
   in, and that look keeps the launcher's value over a Save of the forced value, saying so in the status line (rule
