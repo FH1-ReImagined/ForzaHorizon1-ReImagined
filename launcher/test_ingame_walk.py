@@ -8,14 +8,20 @@ same are walked once), and after each step the invariants of ingame.py are check
 5. what the launcher shows is what a start runs, with Play and with the game's exe started alone: for every
    setting the start model below gives the value of Play without the file, or the row is held (the start does
    not apply the file's value here, and the row says so), or a change still waits for the file and the status
-   line says so;
+   line says so. One known difference is exempt: with Direct3D 12 and FSR 3 on, Play starts on Vulkan, which the
+   exe alone can't (it is held to forza.toml's render values then);
 6. no change is dropped without a word: the latest change of each setting (a launcher change, a Save) is what
    the launcher shows, or the Save's row is held with its note, or the launcher's change still waits with the
    warning showing;
 7. no setting changes unless the player changed it: a look at the file changes a launcher setting only when a row
    that setting comes from holds another value than when the launcher last looked at it or wrote it (a Save of
-   one row changes no other setting; a fallback or a row two settings make, written by the launcher, never
-   becomes the player's setting, also after a move to a copy of the file).
+   one row changes no other setting; the output settings come from the pair too, which the screen stores with
+   Output; a fallback or a row two settings make, written by the launcher, never becomes the player's setting,
+   also after a move to a copy of the file as the launcher last saw it). The baseline leaves out the rows the
+   walk's own start model does not apply (held), not the record's held rows.
+
+One model input comes from the launcher itself: which rows it holds as its own settings give them (ingame.rows_of,
+in World.remember), for the ledger's "a Save back to the launcher's own fallback value is no change".
 
 The start model (graphics_menu_save.h on main): the file's rows replace forza.toml's values, a value on the command
 line wins, and Output, Upscaling, MSAA scene resolution and Anti-aliasing go through game_start_render unless the
@@ -78,7 +84,10 @@ TRACKED = ("world_car_detail", "frame_rate", "world_shadow_filter", "resolution"
            *(("gpu_backend",) if "gpu_backend" in schema.BY_KEY else ()))
 # The file rows each launcher setting a look may change comes from (invariant 7): the pair sets the Anti-aliasing and
 # the FSR 3 settings, and Render scale too when a Save picks SMAA (it runs at the output's own scale).
-ROWS_OF = {"resolution": ("output",), "fsr3_output_resolution": ("output",), "fh1_output_resolution": ("output",),
+# A Save of the pair stores Output with it, and the next start runs the new mode at that Output: the output settings
+# come from the pair too.
+ROWS_OF = {**{k: ("output", "upscaler", "anti_aliasing") for k in
+              ("resolution", "fsr3_output_resolution", "fh1_output_resolution")},
            "resolution_scale": ("resolution_scale", "upscaler", "anti_aliasing"),
            **{k: ("upscaler", "anti_aliasing") for k in ingame.PAIR_SOURCES}}
 SEVEN = (*TRACKED, "fsr3_mode", *(("fh1_upscaler", "fh1_output_resolution") if "fh1_upscaler" in schema.BY_KEY
@@ -227,7 +236,12 @@ class World:
         baseline, and the rows it holds as its own settings give them (with those settings, for a Save of the
         same value: Play's fallback is not the player's choice)."""
         cfg = cfg or self.cfg
-        held = set((cfg.d.get("graphics_rows") or {}).get("held") or {})
+        # held: the rows the walk's own start model does not apply (the exe alone with forza.toml's values)
+        run = start_run(render_toml(cfg), [], {})
+        render = {k: v for k, v in rows.items() if k in ingame.RENDER and isinstance(v, str) and v in RENDER_VALUES[k]}
+        render_held = bool(render) and game_start_render(render, run) is None
+        held = {k for k, v in rows.items() if k in ingame.ROWS and (
+            (k in ingame.RENDER and render_held) or (k not in ingame.RENDER and not valid_at_start(k, str(v))))}
         self.known = {k: v for k, v in rows.items() if k in ingame.ROWS and k not in held}
         self.observed = {}
         wanted = ingame.rows_of(cfg)
@@ -303,11 +317,23 @@ class World:
 
         def unchanged(row):   # the launcher will see no change of this row (as it last saw the file)
             return not anew and self.known is not None and self.known.get(row) == current.get(row)
+        pair = ("upscaler", "anti_aliasing")
+        # The pair as the launcher wrote it for its own settings (Play's fallback), while they are still the ones it
+        # wrote it for: no Save of the player's.
+        own_pair = all(row in wrote and wrote[row][0] == current.get(row) and
+                       all(wrote[row][1].get(k) == self.cfg.settings.get(k) for k in
+                           ("present_effect", "fsr3_mode", "forza_antialiasing", "resolution", "fh1_upscaler"))
+                       for row in pair)
+        pair_news = any(row in rows and not unchanged(row) for row in pair) and not own_pair
         for row, value in rows.items():
-            if old.get(row) == value:
+            with_pair = row == "output" and pair_news   # stored with a changed pair: the next start runs it
+            if old.get(row) == value and not with_pair:
                 continue   # the screen stored it again with the pair: the file's row did not change
             for key, setting in self.saved_settings(row, value, rows).items():
-                if row in wrote and wrote[row][0] == value and unchanged(row) and \
+                if row in pair and own_pair:
+                    self.ledger[key] = ("G", self.cfg.settings.get(key), row)   # the launcher's fallback stays
+                    continue
+                if not with_pair and row in wrote and wrote[row][0] == value and unchanged(row) and \
                         wrote[row][1].get(key) != setting:
                     # back to the value the launcher wrote there for another setting of its own (Play's fallback,
                     # ...) since its last look: no change to the launcher, the setting stays as it is
@@ -327,8 +353,8 @@ class World:
                 "resolution_scale" not in current:
             # SMAA runs at the output's own scale: the Save's new Output, else the launcher's Resolution preset (an
             # Output the Save left as it was changes no setting)
-            output = rows.get("output") if rows.get("output") is not None and not unchanged("output") else \
-                self.cfg.settings.get("resolution")
+            output = rows.get("output") if rows.get("output") is not None and (
+                not unchanged("output") or pair_news) else self.cfg.settings.get("resolution")
             self.ledger["resolution_scale"] = ("G", int(ingame.SCALE_OF.get(output, "1")), "anti_aliasing")
 
     @staticmethod
@@ -449,7 +475,7 @@ class Walk:
                 if key == "forza_antialiasing" and antialiasing.refusal({**cfg.settings, key: value}):
                     return   # the page offers a separate method only on Vulkan at 16:9
                 if key == "present_effect" and value == "fsr3" and cfg.settings.get("forza_antialiasing") != "game":
-                    return   # (Play refuses FSR 3 with a separate method: the page turns that off first)
+                    return   # (the Settings page sets Anti-aliasing to Game MSAA when FSR 3 is picked)
                 cfg.settings[key] = value
             return lambda: w.launcher(change)
 
@@ -757,7 +783,7 @@ class Walk:
         # Play starts FSR 3 on Vulkan when the Graphics API is Direct3D 12 (fsr3.configure's --gpu_backend=vulkan); the
         # exe alone starts the API forza.toml names, and its start ignores that group there (it needs Vulkan): a
         # known difference (docs/launcher.md), so the exe is held to forza.toml's render values then.
-        api_switched = "--gpu_backend=vulkan" in plan.argv and \
+        api_switched = w.cfg.settings.get("present_effect") == "fsr3" and "--gpu_backend=vulkan" in plan.argv and \
             flatten(parse_toml(render_toml(w.cfg))).get("gpu_backend", "vulkan") != "vulkan"
         alone = start_run(render_toml(w.cfg), [], {k: v for k, v in rows.items() if k not in ingame.RENDER})
         for key in RUN_KEYS:
