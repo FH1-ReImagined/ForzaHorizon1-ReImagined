@@ -222,7 +222,7 @@ benchmark's measured minute unless said; `/proc` from `tools/thread_stats.py`):
 
 | Run | Frame | Busy | GPU waits | Main frame waits | HUD | Off | Render CPU: meter / `/proc` | Main loop a main frame: CPU, render sync, off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 30 fps (the default), 8 cores, split | 33.34 | 3.24 | 0.00 | 29.99 | 0.00 | 0.11 | 4.149 / 4.151 | 2.91, 0.00, 30.43 |
+| 30 fps (the default), 8 cores, split | 33.34 | 3.18 | 0.00 | 30.03 | 0.01 | 0.13 | 4.089 / 4.086 | 2.94, 0.00, 30.40 |
 | uncapped (`--frame_rate=240`), 8 cores, split | 5.82 | 3.12 | 1.19 | 1.40 | 0.01 | 0.11 | 3.396 / 3.395 | 2.15, 3.58, 0.09 |
 | the same with `FORZA_RENDER_SYNC=0` | 5.98 | 2.24 | 3.32 | 0.00 | 0.05 | 0.36 | 2.625 / 2.625 | 2.12, 0.00, 2.05 (1.43 main frames a frame) |
 | uncapped, 4 cores (`taskset -c 0-3`, unsplit) | 6.29 | 2.83 | 2.08 | 1.13 | 0.01 | 0.24 | 3.224 / 3.220 | 2.11, 4.02, 0.16 |
@@ -236,8 +236,8 @@ benchmark's measured minute unless said; `/proc` from `tools/thread_stats.py`):
 - A worked example, the 30 fps benchmark minute: 33.3 ms = 3.2 busy + 0.0 for the GPU + 30.0 for a
   main frame + 0.1 off. The render thread does its 4.1 ms of CPU work (0.9 ms of it the sleeps'
   wakeups) and then sleeps until the main loop's next frame: the frame is the 30 fps cap, set by the
-  main loop's vblank release. The `GPU minute` line of the same minute: the recorder 4.6 ms of CPU,
-  the decoder 3.3 ms, its ring empty 5.3 ms (it trails the render thread's commands) and 23.9 ms in
+  main loop's vblank release. The `GPU minute` line of the same minute: the recorder 4.4 ms of CPU,
+  the decoder 3.2 ms, its ring empty 5.3 ms (it trails the render thread's commands) and 24.1 ms in
   the other game waits (the vblank). In another run at the same settings the cap fell in the GPU
   waits instead (27 ms of fence waits): which of the two it is depends on the phase of the main
   loop's release against the swaps' vblank.
@@ -248,16 +248,19 @@ benchmark's measured minute unless said; `/proc` from `tools/thread_stats.py`):
 - Paused, the main loop's CPU falls from 2.6 to 0.7 ms a frame (the simulation stops); the render
   thread draws the world behind the menu as before.
 
-**Cost.** Ten uncapped benchmarks, interleaved, each alone on the PC: five with the meter (three
-of them writing its CSV), five built from the same commit without it. On screen 181.8 fps with it
-(sd 8.7, 171.8-192.9) and 179.1 without (sd 13.9, 164.6-200.1): no difference inside a run-to-run
-spread of 10%, which the traffic sets (4,220 to 5,129 draws a frame). The main loop's CPU a frame:
-2.15 and 2.15 ms. The render thread's CPU a frame against its draws was 0.14 ms higher with the
-meter than the line through the five runs without it (those scatter 0.10 ms around it); the meter's
-own work adds up to a few us a frame, so most of that is not explained. Those runs read the thread
-CPU time around every sleep loop (about 0.5 us a read, 266 reads a frame at 30 fps); one loop in 16
-now. The cost per event: a thread CPU time read 0.51 us on this PC (`CLOCK_THREAD_CPUTIME_ID`), a
-steady clock read 18 ns.
+**Cost.** Fourteen uncapped benchmarks, interleaved, each alone on the PC: seven with the meter
+(three writing its CSV; the last two of the final code) and seven built from the same commit
+without it. On screen 175.4 fps with it (sd 13.1, 158.1-192.9) and 179.8 without (sd 11.5,
+164.6-200.1): the race's traffic sets a spread of over 10% (4,220 to 5,429 draws a frame; the two
+final runs drew the most). Against the draws, the frame time with the meter lies 0.04 ms above the
+line through the runs without it, whose own scatter around it is 0.05 ms: no difference. The
+render thread's CPU a frame: 0.04 ms above that line on average (its scatter 0.09 ms; the earlier
+code's five runs +0.13, the final code's two -0.16); the main loop's CPU a frame is the same (2.15
+ms). The meter's own events add up to a few us a frame (a thread CPU time read is 0.51 us on this
+PC, `CLOCK_THREAD_CPUTIME_ID`, a steady clock read 18 ns). The earlier code read the CPU time around
+every sleep loop, 266 reads (0.14 ms of CPU) a frame at 30 fps while the render thread waited; the
+final code reads it around one loop in 16, with the same result for the sleeps' CPU (0.91 ms of a 30
+ms wait both ways).
 
 - **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
   "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,
