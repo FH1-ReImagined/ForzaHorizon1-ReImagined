@@ -160,7 +160,7 @@ Leaderboard screens, Windows and Steam Deck are not scripted: a hand run in the 
   Linux, the test save), on the final build: white/red, red/grey, black/grey, black/red and
   red/silver in the shop; 8 stops after holding the d-pad through the list, all right; white/red
   picked and saved, in free roam and in the shop again; a vinyl layer kept when the paint job is
-  drawn again. On the round-two build with a trace (the same logic plus logging): 12 more stops,
+  drawn again. On an earlier build with a trace (the same logic plus logging): 12 more stops,
   with 31 draws in which the colour changed between the request and step 14, each drawn again;
   Normal Colors in a fresh session (the body changes, no paint job is drawn again); opening the
   shop again after Save draws nothing extra; the car update and the colour list on one thread in
