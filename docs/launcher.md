@@ -1740,7 +1740,10 @@ fixed depth and checks the rules after each step):
    anti-aliasing while the Anti-aliasing setting holds another method. While the file still holds that value, the
    row is the launcher's on every path that takes rows in (the look after a Save, at the launcher's start, at once
    in a save, after a data folder move, a file the game wrote anew), so the setting stays: back at 1440p, FSR Native
-   AA runs again. Every other row taken back gives the setting it came from; the record checks that at each write.
+   AA runs again. That holds while the launcher still writes that value for the setting: once it doesn't (1440p
+   again, FSR Native AA runs), a file holding the old value counts as a Save when that row changed, else the
+   launcher's value goes in. Every other row taken back gives the setting it came from; the record checks that at
+   each write.
    A record of an earlier version of this change (no `written_for`) makes it from its record of the file.
    A Save's changed value is either what the game's start runs on this PC, and then the launcher takes it in (it is
    the newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
@@ -1811,9 +1814,10 @@ it (every row of a file that replaced another is that Save's). The record starts
 loads, with no write. The file belongs to its data folder: when launcher.json is gone, the launcher takes that folder's file in (over a
 new profile's preset too) before it writes anything there, and the status line says so once. When another data
 folder is chosen, it looks at that folder's file before it writes anything there and takes in the rows it holds
-otherwise than the launcher last saw them (what the game runs there); a row it holds as the launcher last saw it (a
-copy, as Setup's move makes) is no Save, so the launcher's value stands and a change of its own still waiting goes
-in. A folder without a file gets one only at the first launcher change there, or for a pair only Play's flags carry.
+otherwise than the launcher last saw them (what the game runs there), and every row of a file that lacks a row the
+launcher saw (another file, or one written anew); a row a copy holds as the launcher last saw it (Setup's move makes
+one) is no Save, so the launcher's value stands and a change of its own still waiting goes in (said in the status
+line when the copy is of a file that moved since the launcher's last look). A folder without a file gets one only at the first launcher change there, or for a pair only Play's flags carry.
 
 Known windows, which the rules can't close without a lock both programs take:
 - The game's Save merges its rows into the file as it read it just before; if the launcher writes in between, the
