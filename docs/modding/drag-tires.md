@@ -95,6 +95,14 @@ public boards keep these runs off.
 
 The name and description are in English in every language.
 
+## A saved car with a drag tire
+
+The game merges a mod's `db/patch` file only after it has loaded the profile, and the car the save
+was left in is built during that load. Without help that car got the stock tire and kept its
+rating, and the next event's check marked it U 999. When a mod adds a database patch, the game
+now merges it before the profile is loaded (`hooks/mod_database_early.cpp`); the anti-cheat is
+unchanged. The log says "Mods: merging the database patches before the profile is loaded".
+
 ## What the mod is made of
 
 The launcher builds a hidden mod, `mods/.reimagined-drag-tires` (`forza_launcher/drag_tires.py`),

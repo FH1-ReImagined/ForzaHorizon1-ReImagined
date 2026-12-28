@@ -14,6 +14,10 @@
 #define __imp__sub_82447400 __imp__sub_82476AC0
 #define sub_82447CA8 sub_82477368
 #define __imp__sub_82447CA8 __imp__sub_82477368
+#define sub_82484300 sub_824B6200
+#define __imp__sub_82484300 __imp__sub_824B6200
+#define sub_824ED3B0 sub_825598B8
+#define __imp__sub_824ED3B0 __imp__sub_825598B8
 #define sub_82547EB8 sub_825B7FA0
 #define __imp__sub_82547EB8 __imp__sub_825B7FA0
 #define sub_82C94398 sub_82D55428
