@@ -70,11 +70,13 @@ DOWNLOADS = {
     # The Microsoft Visual C++ 2015-2022 x64 redistributable 14.44.35211.0 that the Windows installer
     # bundles (installer.iss). CI only (release.yml, through ci_fetch.py), which also checks Microsoft's
     # Authenticode signature. The versioned download is where https://aka.ms/vs/17/release/vc_redist.x64.exe
-    # led on 2026-10-28; Microsoft's path names the file's SHA-256. To update: follow that aka.ms link,
+    # led on 2026-12-22; Microsoft's path names the file's SHA-256. Microsoft moved the same file (same
+    # SHA-256) to this path in December 2026, and the path of 2026-10-28 (.../pr/990c720a-...) then
+    # gave CI another file, which the checksum refused. To update: follow that aka.ms link,
     # take the URL it redirects to, and the SHA-256 of the file (the path's hash, checked by
     # test_vc_redist_pin.py); and its file version in VC_REDIST_VERSION below.
     "vc-redist-x64": (
-        "https://download.visualstudio.microsoft.com/download/pr/990c720a-46ce-4dc7-87b9-c2eb615d34b9/"
+        "https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/"
         "CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe",
         "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b", "file"),
     # Make HD pack's upscaler (#384, hd_pack.py): Real-ESRGAN's ncnn-Vulkan build with its models,

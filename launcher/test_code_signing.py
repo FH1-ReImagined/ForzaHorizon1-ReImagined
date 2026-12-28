@@ -58,11 +58,20 @@ def _step(chunk):
     return step
 
 
+# A job id as GitHub allows it (letters, digits, "_" and "-"), maybe with a comment after the colon.
+JOB_ID = r"^  ([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(?:#.*)?$"
+
+
 def job_text(name):
     text = RELEASE_YML.read_text(encoding="utf-8")
-    start = text.index(f"\n  {name}:\n")
-    following = re.compile(r"^  [a-z][a-z0-9-]*:$", re.M).search(text, start + len(name) + 5)
+    start = re.compile(rf"^  {re.escape(name)}:[ \t]*(?:#.*)?$", re.M).search(text, text.index("\njobs:\n")).start() - 1
+    following = re.compile(JOB_ID, re.M).search(text, start + len(name) + 4)
     return text[start:following.start() if following else len(text)]
+
+
+def job_ids():
+    text = RELEASE_YML.read_text(encoding="utf-8")
+    return re.findall(JOB_ID, text[text.index("\njobs:\n"):], re.M)
 
 
 def steps(job):
@@ -89,9 +98,30 @@ class Switch(unittest.TestCase):
         env = workflow_env()
         self.assertIn("vars.SIGNPATH_ORGANIZATION_ID != ''", env["SIGN"])
         self.assertIn("github.event_name != 'pull_request'", env["SIGN"])
-        # a tag signs only once the production certificate is in SignPath
-        self.assertIn("github.ref_type != 'tag' || vars.SIGNPATH_RELEASE_SIGNING == 'true'", env["SIGN"])
-        self.assertEqual(env["SIGN_MODE"], "${{ github.ref_type == 'tag' && 'release' || 'test' }}")
+        # a release tag signs only once the production certificate is in SignPath
+        self.assertIn("!startsWith(github.ref, 'refs/tags/v') || vars.SIGNPATH_RELEASE_SIGNING == 'true'", env["SIGN"])
+        # release-signing only for a release tag (v*); any other run, another tag too, is test-signing
+        self.assertEqual(env["SIGN_MODE"], "${{ startsWith(github.ref, 'refs/tags/v') && 'release' || 'test' }}")
+
+    def test_only_release_tags_count_as_releases(self):
+        # The "Release tags" ruleset keeps only refs/tags/v* to the administrators; anyone with write access can
+        # push another tag and start a workflow on it by hand. Every test for a tag must ask for a v tag (#354).
+        workflows = sorted(RELEASE_YML.parent.glob("*.yml"))
+        self.assertIn(RELEASE_YML, workflows)
+        for path in workflows:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split(" #", 1)[0] if not line.lstrip().startswith("#") else ""
+                where = f"{path.name}:{number}: {line.strip()}"
+                self.assertNotRegex(code, r"ref_type|REF_TYPE", where)
+                for found in re.findall(r"refs/tags/([^'\"\s)*]*)", code):
+                    self.assertTrue(found.startswith("v"), where)
+                self.assertNotRegex(code, r"refs/tags/['\"*)]", where)
+        text = RELEASE_YML.read_text(encoding="utf-8")
+        self.assertIn("    if: startsWith(github.ref, 'refs/tags/v')\n", job_text("publish"))
+        # the version comes from the tag only for a v tag; another tag builds as a development version
+        version = 'case "$GITHUB_REF" in refs/tags/v*) v="${GITHUB_REF_NAME#v}" ;;'
+        self.assertEqual(text.count(version), 3)
+        self.assertEqual(text.count("GITHUB_REF_NAME#v"), text.count(version) + 1)  # + the release notes' zip name
 
     def test_every_signing_step_is_behind_the_switch(self):
         job = steps("launcher-windows")
@@ -161,6 +191,38 @@ class Order(unittest.TestCase):
         permissions = job[job.index("    permissions:\n"):job.index("    steps:\n")]
         self.assertEqual(re.findall(r"(?m)^      ([a-z-]+): ([a-z]+)", permissions), [("contents", "read"), ("actions", "read")])
 
+    def test_every_job_runs_on_a_github_hosted_runner(self):
+        # SignPath checks for open source projects that all jobs leading up to a signing request ran on
+        # GitHub-hosted runners. No job of the workflow may run on a self-hosted one.
+        jobs = job_ids()
+        self.assertIn("launcher-windows", jobs)
+        hosted = re.compile(r"^(ubuntu|windows|macos)-[0-9.]+(-arm)?$")
+        for job in jobs:
+            body = job_text(job)
+            found = re.search(r"(?m)^    runs-on: (\S.*?)\s*$", body)
+            self.assertIsNotNone(found, f"{job}: runs-on must be one line")
+            runs_on = found.group(1)
+            # a matrix may only list os: [...]; include: could add a runner the list does not show
+            self.assertNotRegex(body, r"(?m)^\s+include:", f"{job}: a matrix with include:")
+            if runs_on == "${{ matrix.os }}":
+                labels = re.search(r"(?m)^        os: \[(.*)\]$", body).group(1).split(",")
+            elif runs_on.startswith("${{"):
+                # "cond && 'label' || 'label'": every || branch must end in a quoted label (so a bare
+                # `x || 'windows-2022'` fails: x could be any runner)
+                inner = re.fullmatch(r"\$\{\{(.*)\}\}", runs_on).group(1)
+                labels = []
+                for branch in inner.split("||"):
+                    label = re.fullmatch(r"\s*(?:.+&&\s*)?'([^']+)'\s*", branch)
+                    self.assertIsNotNone(label, f"{job}: a runs-on branch that is not a quoted label: {branch.strip()}")
+                    labels.append(label.group(1))
+            else:
+                labels = [runs_on]
+            labels = [label.strip() for label in labels]
+            self.assertTrue(labels, job)
+            for label in labels:
+                self.assertRegex(label, hosted, f"{job} runs on {label}")
+        self.assertIn("needs: sdk-windows", job_text("launcher-windows"))
+
 
 class Release(unittest.TestCase):
     def test_unsigned_uploads_are_never_published(self):
@@ -171,6 +233,26 @@ class Release(unittest.TestCase):
         self.assertIn("rm -rf artifacts/unsigned-*", collect)
         self.assertLess(index(job, "Collect the release files"), index(job, "Release"))
         self.assertLess(collect.index("rm -rf artifacts/unsigned-*"), collect.index("mv"))
+
+    def test_every_release_page_names_the_code_signing_policy(self):
+        # SignPath Foundation's terms: the term "Code signing policy" on the release pages too.
+        run = steps("publish")[index(steps("publish"), "Release")]["run"]
+        notes = re.search(r'(?m)^notes="(.*)"$', run).group(1)
+        self.assertIn("Code signing policy: https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined#code-signing-policy", notes)
+        # notes written by hand get the links added when they lack them, after the release exists
+        # by the link's anchor: a changelog line that only names the section does not count
+        self.assertIn("grep -qF '#code-signing-policy'", run)
+        self.assertLess(run.index("gh release create"), run.index("--notes-file release-notes.md"))
+        self.assertLess(run.index("--notes-file release-notes.md"), run.index("gh release upload"))
+
+    def test_readme_has_the_policy_signpath_asks_for(self):
+        readme = (HERE.parent / "README.md").read_text(encoding="utf-8")
+        policy = readme[readme.index("\n## Code signing policy\n"):]
+        policy = policy[:policy.index("\n## ", 1)]
+        self.assertIn("Free code signing provided by [SignPath.io](https://about.signpath.io), "
+                      "certificate by [SignPath Foundation](https://signpath.org).", policy)
+        for words in ("Committers and reviewers:", "Approvers:", "[privacy policy](PRIVACY.md)"):
+            self.assertIn(words, policy)
 
     def test_installer_test_checks_the_signatures_of_a_signed_build(self):
         run = steps("installer-test")[-1]["run"]

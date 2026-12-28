@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, Q
                                QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import (APP_NAME, __version__, browser, builder, cleanenv, coop_grant, crash_report, datafolder, errors, game,
-               paths, dlss, online_features, shader_share, vcruntime)
+               paths, dlss, online_features, shader_prebuild, shader_share, vcruntime)
 from ..config import Config, import_toml, render_toml
 from . import file_dialogs, theme
 from .pages import AboutPage, PlayPage, SetupPage
@@ -135,9 +135,9 @@ class MainWindow(QMainWindow):
                 cfg.save()
             except OSError:
                 pass
-        if cfg.detect_specs() or cfg.notices:   # once, and again when the graphics card changed (#206)
+        if cfg.detect_specs_at_start():   # once, and again when the graphics card changed (#206)
             try:
-                cfg.save()   # a one-time change (cfg.notices) is saved at once, so it is never made again
+                cfg.save()   # a one-time change (cfg.notices, a failed try of specs.tries) is saved at once
             except OSError:
                 pass
         # The Vulkan driver's API version (#672): before the first settings are written on a new
@@ -273,6 +273,7 @@ class MainWindow(QMainWindow):
         h.addWidget(body, 1)
 
         self.play.goto_setup.connect(lambda: self.show_page(1))
+        self.play.prebuild.prebuild.connect(self._prebuild_from_play)
         self.play.play_requested.connect(lambda: self.start_game(False))
         self.play.play_vr_requested.connect(self.play_in_vr)
         self.setup.changed.connect(self.refresh_all)
@@ -490,6 +491,13 @@ class MainWindow(QMainWindow):
         self._server_chosen()
         self.play.show_message("Online features are on again: Play now uses the Public server.")
 
+    def _prebuild_from_play(self):
+        """Play's "Prebuild shaders" note: Setup shows the step and its progress."""
+        if self.start_blocked():   # began since the note was shown
+            return self.play.refresh()
+        self.show_page(1)
+        self.setup.start_prebuild()
+
     def _vulkan_result(self, devices):
         if devices and self.cfg.detect_vulkan(devices):
             try:
@@ -503,6 +511,8 @@ class MainWindow(QMainWindow):
         Intel preset's texts on Settings (#1065)."""
         self.play.intel_driver.refresh()
         self.setup.intel_driver.refresh()
+        self.play.prebuild.refresh(self.play.prebuild.install)   # not on a driver the notice warns about
+        self.setup._refresh_prebuild(self.setup.busy())
         self.settings.refresh_intel_vulkan_texts()
 
     def refresh_all(self):
@@ -674,15 +684,21 @@ class MainWindow(QMainWindow):
         # values back at the next Play (#1092).
         self.settings._take_ingame_graphics()
         from .. import config, schema, specs
-        self.cfg.d["settings"] = {**schema.defaults(), **config.FIRST_RUN}
-        self.cfg.apply_preset(self.cfg.gpu_vendor())
-        self.cfg.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
-        self.cfg.settings.update(specs.recommended(self.cfg.pc_specs(), self.cfg.settings, self.cfg.gpu_vendor()))
+        # The new settings are made on a dict of their own and go in at the end in one step: the shader prebuild
+        # can plan from the live settings on its worker thread meanwhile, and must never see bare defaults (#1187).
+        # The view shares the rest of the config: the steps' changes to gpu, online and advanced are the live ones.
+        settings = {**schema.defaults(), **config.FIRST_RUN}
+        new = self.cfg.with_settings(settings)
+        new.apply_preset(new.gpu_vendor())
+        new.apply_intel_vulkan_default()   # Direct3D 12 where a new launcher.json gets it (#1065)
+        settings.update(specs.recommended(new.pc_specs(), settings, new.gpu_vendor()))
         # Leave cfg.online (the Servers page's choice: Offline, Local, Custom, Public) alone (#1091).
         self.cfg.d["profile"] = {"mode": "own", "xenia_content": "", "xenia_xuid": ""}
         for k in ("extra_args", "extra_env", "extras_toml"):
             self.cfg.advanced[k] = ""
-        online_features.keep_off_after_reset(self.cfg)
+        new.apply_integrated_default()   # Scene anti-aliasing Off as the card's button sets it (#640)
+        online_features.keep_off_after_reset(new)
+        self.cfg.d["settings"] = settings   # a new dict, as before: the page is rebuilt from it
         self.settings.rebuild()
         self.settings.flush()
 
@@ -776,6 +792,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.close)
         return False
 
+    def _start_running(self) -> bool:
+        """The game, its preparation (DLSS, saves), the last crash report or a Setup task runs: no second start."""
+        return bool(self.running() or self._dlss_task is not None or self._crash_probe is not None
+                    or self.saves.busy() or self._busy)
+
+    def start_blocked(self) -> bool:
+        """start_game would refuse for now, and so must Play's Prebuild shaders note: it starts the game too."""
+        return self._start_running() or self.radio.busy() or self.catalogs.busy()
+
     def start_game(self, vr=None, stale_ok=False):
         unreadable = datafolder.folder_blocker(self.cfg)  # Windows (#1040): the game would stop at once; before
         if unreadable:                                    # any question (a new career is final for that folder)
@@ -791,8 +816,7 @@ class MainWindow(QMainWindow):
         if self.catalogs.busy():
             self.play.show_message('Wait for the catalog operation to finish before starting the game.', True)
             return
-        if (self.running() or self._dlss_task is not None or self._crash_probe is not None
-                or self.saves.busy() or self._busy):
+        if self._start_running():
             return
         install, looked = game.find_game(self.cfg)
         if install is None:
@@ -1101,6 +1125,13 @@ class MainWindow(QMainWindow):
         self.play.set_shader_warmup(None)
         plan = self.session_plan
         self.play.clear_message()
+        if plan is not None:
+            self.cfg.last_vulkan_play = None
+            if code == 0 and not stopped:
+                try:
+                    self.cfg.last_vulkan_play = shader_prebuild.vulkan_play(plan)
+                except Exception as e:
+                    paths.log_error("read the Vulkan device used by Play", e)
         import_error = ""
         try:
             _, import_error = self._import_ingame_graphics()

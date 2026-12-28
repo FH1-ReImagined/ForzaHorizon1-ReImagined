@@ -8,7 +8,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from forza_launcher import gamertag, schema
+from forza_launcher import game, gamertag, schema
 from forza_launcher.config import Config
 
 
@@ -44,6 +44,22 @@ class AsciiGamertagTests(unittest.TestCase):
             self.assertEqual(cfg.gamertag_cleaned[1], "Zed")
             path.write_text(json.dumps({"settings": {"gamertag": "Fine"}}))
             self.assertIsNone(Config(path).gamertag_cleaned)
+
+    def test_the_cleaned_gamertag_is_logged_at_one_start_only(self):
+        # Play plans from a copy of the config (game.build_plan, #1180): the "not plain ASCII" line still comes once
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "launcher.json"
+            path.write_text(json.dumps({"settings": {"gamertag": "José"}}))
+            cfg = Config(path)
+            cfg.advanced["data_root"] = str(root / "home")
+            cfg.online["mode"] = "offline"
+            install = game.GameInstall(root / "rt", root / "rt" / game.EXE)
+            (root / "rt").mkdir()
+            lines = []
+            for _ in range(2):
+                game.build_plan(cfg, install, write=False, log=lines.append)
+            self.assertEqual(len([line for line in lines if "is not plain ASCII" in line]), 1, lines)
 
     def test_widget_cleans_and_reports(self):
         from PySide6.QtWidgets import QApplication

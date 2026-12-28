@@ -38,6 +38,7 @@ class PlayInVrTests(unittest.TestCase):
         self.cfg.d["game_root"] = str(self.root / "game")
         self.cfg.gpu.update(checked=True, vendor="nvidia")
         self.cfg.d["check_updates"] = False
+        self.cfg.d["prebuild_notice"]["hidden"] = True   # its check plans a start too; these tests count the plans
         self.patches = [
             patch("forza_launcher.paths.config_dir", return_value=self.root),
             patch("forza_launcher.game.find_game", return_value=(SimpleNamespace(dir=self.root / "bin", exe=self.root / "bin" / "forza", lib_dirs=[]), [])),

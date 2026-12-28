@@ -38,7 +38,7 @@ DPI scaling is included: 2752x1152 logical pixels at 125% gives 3440x1440 physic
 pixels. Resizing updates framing; restart to change the drawing resolution.
 The resolution preset sets a guest/window default, not the borderless monitor's
 physical size. Enable Ultrawide gameplay and restart at the desired window size.
-Use Game MSAA without DLSS/FSR 3 or separate scene AA for this rendering path.
+Use Anti-aliasing at Game default without DLSS/FSR 3 or separate scene AA for this rendering path.
 
 The in-game graphics page shows the physical window size and automatic
 drawing size in ultrawide. Output, reconstruction, AA, scene scale and quality
