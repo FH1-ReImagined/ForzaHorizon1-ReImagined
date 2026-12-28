@@ -152,7 +152,11 @@ class ModFolders(unittest.TestCase):
         self.assertEqual((found["Long"].problem, found["Long"].files), ("", 1))
         self.assertIn("255", found["Long"].note)
         if os.name != "nt":
-            self.assertIn("differ only in case", found["Case"].problem)
+            files = self.dir / "Case" / "media"
+            if (files / "A.xml").samefile(files / "a.xml"):
+                self.assertEqual(found["Case"].problem, "")
+            else:
+                self.assertIn("differ only in case", found["Case"].problem)
             self.assertIn("*", found["*"].problem)
             self.assertEqual((found["Linked"].problem, found["Linked"].files), ("", 1))
 

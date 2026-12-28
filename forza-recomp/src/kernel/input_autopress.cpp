@@ -33,9 +33,11 @@
 #include "input_own_read.h"
 #include "input_stall.h"
 #include "input_wheel_merge.h"
+#include "pad_state.h"
 #include "live.h"
 
 #include "../platform/guest_memory.h"
+#include "../platform/macos_gamepad.h"
 #include "../platform/benchmark.h"
 #include "../platform/auto_pause.h"
 
@@ -326,11 +328,7 @@ void InitScripting() {
 }
 
 // X_INPUT_STATE (16 bytes): be32 packet; be16 buttons; u8 lt, rt; be16 lx, ly, rx, ry.
-struct PadState {
-  uint16_t buttons = 0;
-  uint8_t triggers[2] = {};
-  int16_t sticks[4] = {};
-};
+using forza::input::PadState;
 
 PadState Decode(const uint8_t* p) {
   PadState s;
@@ -462,14 +460,6 @@ bool WheelsChanged(uint32_t slots) {
   return true;
 }
 
-// Merges `in` into `acc`: buttons combined, the larger trigger and the stick pushed
-// furthest win. ReadSlot has already filtered the live controller axes.
-void Merge(PadState& acc, const PadState& in) {
-  acc.buttons |= in.buttons;
-  for (int i = 0; i < 2; ++i) acc.triggers[i] = std::max(acc.triggers[i], in.triggers[i]);
-  forza::input_wheel::MergeSticks(acc.sticks, in.sticks);
-}
-
 bool RoutedUser(uint32_t user_index, uint32_t flags, uint32_t& user) {
   user = ((user_index & 0xFF) == 0xFF || (flags & kFlagAnyUser)) ? 0 : user_index;
   return user < kSlots;
@@ -498,6 +488,9 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     if (sdk) timing.ReadSdk(forza::input_stall::kDirect, [&] { sdk(ctx, base); });
     return;
   }
+#ifdef __APPLE__
+  if (user == 0 || PadPerUser()) forza::RefreshMacGamepads();
+#endif
   PadState state;
   bool connected, reconnect = false;
   if (PadPerUser()) {
@@ -519,7 +512,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
       if (ReadSlot(sdk, ctx, base, slot, flags, buffer, pad, timing, wheel_mode, wheel_mask)) {
         connected = true;
         slots |= 1u << slot;
-        Merge(state, pad);
+        state.Merge(pad);
       }
     }
     if (own_pad_read) {

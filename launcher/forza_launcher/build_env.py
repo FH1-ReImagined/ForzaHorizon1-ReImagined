@@ -1,13 +1,16 @@
 """What the machine has: memory, cores, disk, and the tools the build needs."""
 import ctypes
 import os
+import platform
 import re
 import shutil
 import subprocess
 import threading
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from . import cleanenv, paths, pins
@@ -16,8 +19,26 @@ MB = 1 << 20
 GB = 1 << 30
 
 
+@lru_cache(maxsize=1)
+def _macos_ram_bytes(sample_window):
+    """Use the current vm_stat sample for five seconds while Setup refreshes."""
+    try:
+        page = os.sysconf("SC_PAGE_SIZE")
+        total = os.sysconf("SC_PHYS_PAGES") * page
+        output = subprocess.check_output(["/usr/bin/vm_stat"], text=True, timeout=2,
+                                         env={**os.environ, "LC_ALL": "C"})
+        pages = dict(re.findall(r"^Pages (free|inactive|speculative):\s+(\d+)\.", output, re.M))
+        # vm_stat displays the speculative subset separately from Pages free.
+        available = int(pages["free"]) + int(pages["inactive"]) + int(pages.get("speculative", 0))
+        return total, min(total, available * page)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+        return 0, 0
+
+
 def ram_bytes():
     """(total, available) physical memory in bytes."""
+    if sys.platform == "darwin":
+        return _macos_ram_bytes(int(time.monotonic() // 5))
     if sys.platform == "win32":
         class MS(ctypes.Structure):
             _fields_ = [("l", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
@@ -75,7 +96,7 @@ def default_jobs():
     cores = os.cpu_count() or 2
     _total, avail = ram_bytes()
     by_ram = jobs_for_ram(avail / GB) if avail else cores
-    return max(1, min(cores, by_ram, 16))
+    return max(1, min(cores, by_ram, 6 if paths.IS_MACOS else 16))
 
 
 def memory_check(jobs, total=None, avail=None):
@@ -234,6 +255,8 @@ def _probe_text(exe: str) -> str:
 
 
 def _plat():
+    if paths.IS_MACOS:
+        return "macos"
     return "windows" if sys.platform == "win32" else "linux"
 
 
@@ -394,10 +417,52 @@ def _flatpak_path():
             os.environ["PATH"] = os.pathsep.join(extra + have)
 
 
+def _detect_macos_tools() -> Tools:
+    tools = Tools()
+    if platform.machine() != "arm64":
+        tools.problems.append("The macOS build requires Apple Silicon and a native arm64 Python. "
+                              "Start the launcher outside Rosetta.")
+        return tools
+    try:
+        env = cleanenv.clean_environment()
+        tools.cxx = subprocess.check_output(
+            ["/usr/bin/xcrun", "--sdk", "macosx", "--find", "clang++"],
+            env=env, stderr=subprocess.DEVNULL, text=True, timeout=20).strip()
+        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"],
+                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=20, check=True)
+        tools.cc = str(Path(tools.cxx).with_name("clang"))
+        tools.source["clang"] = "Apple Clang"
+    except (OSError, subprocess.SubprocessError):
+        tools.problems.append("Select Xcode and install its command-line tools before building. "
+                              "See docs/macos.md for setup.")
+    search = dict.fromkeys([*os.environ.get("PATH", "").split(os.pathsep),
+                            "/opt/homebrew/bin", "/usr/local/bin"])
+    for name, pattern, minimum in (("cmake", r"version (\d+\.\d+)", (3, 25)),
+                                    ("ninja", r"(\d+\.\d+)", (1, 10))):
+        for directory in search:
+            exe = find_tool(name, path=directory)
+            version = _version_of([exe, "--version"], pattern) if exe else None
+            if not version or version < minimum:
+                continue
+            setattr(tools, name, exe)
+            tools.source[name] = "system (" + ".".join(map(str, version)) + ")"
+            bindir = str(Path(exe).parent)
+            if bindir not in tools.path_dirs:
+                tools.path_dirs.append(bindir)
+            break
+        else:
+            tools.problems.append(f"{name} {minimum[0]}.{minimum[1]} or newer is required. "
+                                  "Install the build tools with brew install cmake ninja.")
+    return tools
+
+
 def _detect_tools(root: Path, prefer_downloaded=False) -> Tools:
+    p = _plat()
+    if p == "macos":
+        return _detect_macos_tools()
     t = Tools()
     _flatpak_path()
-    p = _plat()
     dp = downloaded_paths(root)
     exe = ".exe" if p == "windows" else ""
 

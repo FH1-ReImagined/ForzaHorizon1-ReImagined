@@ -113,6 +113,7 @@ class NinjaVersion(unittest.TestCase):
             return "/x/sysninja" if name == "ninja" and sys_ver else None
         with unittest.mock.patch.object(be, "find_tool", side_effect=find), \
                 unittest.mock.patch.object(be, "_version_of", side_effect=version_of), \
+                unittest.mock.patch.object(be, "_plat", return_value="windows"), \
                 unittest.mock.patch.object(be, "vs_bundled_tool", side_effect=lambda n: "/vs/vsninja" if n == "ninja" else None):
             return be._detect_tools(Path(tmp.name))
 

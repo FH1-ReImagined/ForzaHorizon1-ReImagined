@@ -2,8 +2,7 @@
 # Artifacts contain diagnostics only; local game apps are never packaged here.
 name: macOS
 
-# Manual only for now: the Mac port isn't being worked on, so it no longer runs on every
-# push and pull request (run it from the Actions tab when needed).
+# Run manually from the Actions tab.
 on:
   workflow_dispatch:
 
@@ -59,6 +58,37 @@ jobs:
             echo "PASS: bash -n $script"
           done | tee "$RUNNER_TEMP/macos-ci-logs/shell.log"
 
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install launcher dependencies
+        run: python -m pip install -r launcher/requirements.txt
+
+      - name: Test Apple Silicon launcher build, play and settings
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -c "from PySide6.QtWidgets import QApplication"
+          python -m unittest -v \
+            launcher/test_macos_build.py launcher/test_macos_launcher_app.py launcher/test_checkout_build.py \
+            launcher/test_macos_graphics_config.py launcher/test_ingame_graphics.py \
+            launcher/test_intel_vulkan.py launcher/test_shader_prebuild.py \
+            launcher/test_physics_triggers.py \
+            launcher/test_cleanenv.py launcher/test_cpu_target.py \
+            launcher/test_tools_msys.py launcher/test_file_dialogs.py launcher/test_launcher_ui.py \
+            launcher/test_specs.py launcher/test_discord_settings.py 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/launcher-tests.log"
+
+      - name: Exercise the signed launcher window with native Cocoa
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          bundle="$(PYTHONPATH=launcher python -c 'from forza_launcher.macos_app import launcher_bundle; print(launcher_bundle())')"
+          "$bundle/Contents/MacOS/Forza Horizon Launcher" --run-script launcher/test_launcher_ui.py \
+            -v LauncherUITests.test_mac_sidebar_and_graphics_accessibility \
+            LauncherUITests.test_quit_waits_for_setup_cleanup_and_keeps_processing_events \
+            2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/launcher-cocoa.log"
+
       - name: Run graphics settings and timing tests
         run: |
           mkdir -p "$RUNNER_TEMP/macos-ci-tests"
@@ -75,11 +105,33 @@ jobs:
         with:
           path: forza-recomp/out/macos-sdk
           # No partial restore: headers, codegen, runtime and plugin must be from one SDK build.
-          key: macos-sdk-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('tools/build_rexglue_sdk.sh', 'tools/build_macos.sh', '.github/workflows/macos.yml') }}
+          key: macos-sdk-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('tools/build_rexglue_sdk.sh', 'tools/build_macos.sh', 'tools/test_frame_cost.cpp', 'tools/test_pipeline_lookahead.cpp', 'tools/test_macos_geometry_prebuild.cpp', 'tools/test_macos_resolve_copy.*', '.github/workflows/macos.yml') }}
 
       - name: Build and install the pinned SDK (ReIGlue)
         if: steps.sdk-cache.outputs.cache-hit != 'true'
         run: tools/build_macos.sh --sdk-only 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/sdk-build.log"
+
+      - name: Check patched driver revision, slow-frame reporting and first-use pipelines
+        # The installed SDK cache excludes private source headers and the driver's generated header.
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          sdk_src=forza-recomp/out/macos-sdk-src
+          mvk_rev=$(git -C "$sdk_src/thirdparty/moltenvk" rev-parse HEAD)
+          grep -F "$mvk_rev" "$sdk_src/out/build/mac-arm64/thirdparty/moltenvk/MoltenVK/mvkGitRevDerived.h"
+          frame_test="$RUNNER_TEMP/macos-ci-tests/test_frame_cost"
+          xcrun clang++ -std=c++17 -arch arm64 -DFH1_TEST_MACOS_WAIT_BREAKDOWN \
+            -I"$sdk_src/src/graphics" tools/test_frame_cost.cpp -o "$frame_test"
+          "$frame_test" 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/frame-cost.log"
+          pipeline_test="$RUNNER_TEMP/macos-ci-tests/test_pipeline_lookahead"
+          xcrun clang++ -std=c++17 -arch arm64 -DFH1_TEST_MACOS_FIRST_USE \
+            -I"$sdk_src/src/graphics/vulkan" tools/test_pipeline_lookahead.cpp -o "$pipeline_test"
+          "$pipeline_test" 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/pipeline-lookahead.log"
+          geometry_test="$RUNNER_TEMP/macos-ci-tests/test_macos_geometry_prebuild"
+          xcrun clang++ -std=c++23 -arch arm64 -I"$sdk_src/src/graphics/vulkan" \
+            -isystem "$FORZA_MACOS_SDK/include" -isystem "$sdk_src/thirdparty/glslang" \
+            tools/test_macos_geometry_prebuild.cpp -o "$geometry_test"
+          "$geometry_test" 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/geometry-prebuild.log"
+          python3 tools/test_macos_resolve_copy.py "$sdk_src"
 
       - name: Verify installed SDK and codegen
         run: |
@@ -91,6 +143,44 @@ jobs:
             done
             test -f "$FORZA_MACOS_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
           } 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/sdk-check.log"
+
+      - name: Preserve learned Vulkan shader sources across launches
+        run: |
+          store_test="$RUNNER_TEMP/macos-ci-tests/test_macos_shader_store"
+          xcrun clang++ -std=c++17 -arch arm64 -I"$FORZA_MACOS_SDK/include" \
+            tools/test_macos_shader_store.cpp -o "$store_test"
+          "$store_test"
+
+      - name: Test MoltenVK pipeline cache classification
+        run: |
+          cache_test="$RUNNER_TEMP/macos-ci-tests/test_macos_driver_cache"
+          xcrun clang++ -std=c++20 -arch arm64 -isystem "$FORZA_MACOS_SDK/include" \
+            tools/test_macos_driver_cache.cpp -o "$cache_test"
+          "$cache_test" 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/driver-cache.log"
+
+      - name: Test guest gamepad sampling with the UI pump paused
+        run: |
+          gamepad_test="$RUNNER_TEMP/macos-ci-tests/test_macos_gamepad"
+          xcrun clang++ -std=c++23 -arch arm64 -DSPDLOG_FMT_EXTERNAL -isystem "$FORZA_MACOS_SDK/include" \
+            tools/test_macos_gamepad.cpp forza-recomp/src/debug/macos_test_gamepad.cpp \
+            -L"$FORZA_MACOS_SDK/lib" -lrexruntime \
+            -Wl,-rpath,"$FORZA_MACOS_SDK/lib" -o "$gamepad_test"
+          lipo "$gamepad_test" -verify_arch arm64
+          env -u FORZA_MACOS_PAD_REFRESH "$gamepad_test" 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/gamepad.log"
+          FORZA_MACOS_PAD_REFRESH=0 "$gamepad_test" 2>&1 | tee -a "$RUNNER_TEMP/macos-ci-logs/gamepad.log"
+
+      - name: Check base and TU4 native steering telemetry
+        run: |
+          exec > >(tee "$RUNNER_TEMP/macos-ci-logs/telemetry.log") 2>&1
+          for version in 0 4; do
+            probe="$RUNNER_TEMP/macos-ci-tests/telemetry-$version"
+            xcrun clang++ -std=c++23 -arch arm64 -DFORZA_TITLE_UPDATE="$version" -DSPDLOG_FMT_EXTERNAL \
+              -Iforza-recomp/src -isystem "$FORZA_MACOS_SDK/include" forza-recomp/tests/telemetry_probe.cpp \
+              forza-recomp/src/platform/telemetry.cpp -L"$FORZA_MACOS_SDK/lib" -lrexruntime \
+              -Wl,-rpath,"$FORZA_MACOS_SDK/lib" -o "$probe"
+            python tools/test_telemetry_bridge.py "$probe"
+            python tools/test_physics_bridge.py "$probe"
+          done
 
       - name: Compile base host sources
         run: tools/build_macos.sh --host-check 2>&1 | tee "$RUNNER_TEMP/macos-ci-logs/host-base.log"

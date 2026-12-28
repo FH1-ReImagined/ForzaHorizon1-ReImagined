@@ -1,15 +1,16 @@
 """The Settings page: every forza.toml key plus the launcher's own options, in groups."""
 import html
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import QPoint, QRegularExpression, QSignalBlocker, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
                                QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
 
-from .. import (PUBLIC_SERVER, antialiasing, browser, display, dlss, fsr3, game, gamertag, gpu, native_scene, power, regpu, schema, server_list,
+from .. import (PUBLIC_SERVER, antialiasing, browser, display, dlss, fsr3, game, gamertag, gpu, native_scene, paths, power, regpu, schema, server_list,
                specs, vr)
 from ..config import Config, render_toml, validate_extras
 from . import file_dialogs, theme
@@ -54,7 +55,7 @@ TABS = ["Graphics", "Display", "Controls", "Gameplay", "Audio", "VR", "Profile",
 # the first tab of the sidebar's Online section, beside Servers.
 HOSTED = ["Online"]
 TAB_SECTIONS = {
-    "Graphics": [("Display", "Picture"), ("Display", "NVIDIA DLSS"), ("Display", "AMD FSR 3"),
+    "Graphics": [("Display", "Graphics device"), ("Display", "Apple Silicon"), ("Display", "Picture"), ("Display", "NVIDIA DLSS"), ("Display", "AMD FSR 3"),
                  ("Display", "World detail"), ("Display", "HDR"), ("Display", "Texture packs")],
     "Display": [("Display", "Frame rate"), ("Display", "Window"), ("Display", "Camera"),
                 ("Display", "Ultrawide and HUD")],
@@ -313,6 +314,9 @@ class SettingRow(QWidget):
         tip = f"{s.key}" + (f" (default {s.default!r})" if s.default != "" else "")
         self.control.setToolTip(tip)
         self.control.setAccessibleName(s.label)
+        if paths.IS_MACOS and isinstance(self.control, QComboBox):
+            # Cocoa exposes the selected item as the popup's name. Supply its label separately.
+            title.setBuddy(self.control)
         title.setToolTip(tip)
         lay.addWidget(self.control, 0, Qt.AlignRight | Qt.AlignVCenter)
 
@@ -688,12 +692,19 @@ class SettingsPage(QWidget):
         if fallback:   # FSR Native AA that Play starts with the game's own anti-aliasing: the rows follow it (#1180)
             return self._dependency_states({**cfg.settings, **fallback})
         active = dlss.enabled(cfg)
+        metal = paths.IS_MACOS and cfg.settings.get("fh1_upscaler") in schema.METALFX_MODES
         temporal = fsr3.enabled(cfg)
         ultrawide = bool(cfg.settings.get("forza_ultrawide"))
         states = {}
-        states["fh1_output_resolution"] = (active, "Choose a DLSS or DLAA mode to set its output resolution.")
+        states["fh1_output_resolution"] = (active or metal,
+            "Choose a MetalFX mode to set its output resolution." if paths.IS_MACOS else
+            "Choose a DLSS or DLAA mode to set its output resolution.")
         for key in ("gpu_backend", "resolution", "resolution_scale", "present_effect"):
             states[key] = (not active, "Controlled by NVIDIA DLSS / DLAA. Turn it off to change this setting.")
+        if metal:
+            for key in ("resolution", "resolution_scale", "present_effect"):
+                states[key] = (False, "Turn off MetalFX to change this setting.")
+            states["forza_ultrawide"] = (False, "MetalFX uses a 16:9 output. Turn it off to use ultrawide.")
         for key in ("fsr3_mode", "fsr3_output_resolution"):
             states[key] = (temporal, "Select AMD FSR 3 as the upscaling filter to use this setting.")
         # FSR Native AA reconstructs at the Resolution preset (fsr3.configure), and its Graphics API row is the one
@@ -705,7 +716,7 @@ class SettingsPage(QWidget):
         for key in ("gpu_backend", "resolution_scale"):
             if upscaling:
                 states[key] = (False, "Controlled by AMD FSR 3. Choose another upscaling filter to change this setting.")
-            elif ultrawide and not active:
+            elif ultrawide and not (active or metal):
                 states[key] = (False, "Controlled by Ultrawide gameplay. Turn it off to change this setting.")
         for key in ("forza_hud_safe_width", "forza_hud_safe_height", "forza_hud_offset_x", "forza_hud_offset_y"):
             states[key] = (bool(cfg.settings.get("forza_hud_layout")), "Enable Customize HUD layout to adjust this setting.")
@@ -752,7 +763,7 @@ class SettingsPage(QWidget):
                      "Separate scene AA currently requires Vulkan and standard 16:9 output." if not supported else "")
         states["forza_antialiasing"] = (not scaling and supported, aa_reason)
         states["swap_post_effect"] = (
-            not active and not temporal and cfg.settings.get("forza_antialiasing", "game") == "game",
+            not (active or metal or temporal) and cfg.settings.get("forza_antialiasing", "game") == "game",
             "Disable upscaling and choose the game's own anti-aliasing (Game default) to use this setting.")
         scene_aa = (cfg.settings.get("gpu_backend", "vulkan") == "vulkan" and
                     cfg.settings.get("forza_antialiasing", "game") != "game")
@@ -760,7 +771,9 @@ class SettingsPage(QWidget):
         if scene_aa:
             states["resolution_scale"] = (False, scene_reason)
         # always a state, so the row comes back when a change takes these away (#1180)
-        states["scene_resolution"] = (not (active or temporal or ultrawide or scene_aa),
+        states["scene_resolution"] = (not (active or metal or temporal or ultrawide or scene_aa),
+                                      "Upscaling, anti-aliasing and ultrawide keep the 3D scene at 720p or more."
+                                      if paths.IS_MACOS else
                                       "NVIDIA DLSS, AMD FSR 3, a separate anti-aliasing method and "
                                       "Ultrawide gameplay keep the 3D scene at 720p or more.")
         states["vulkan_store_pipeline_cache"] = (
@@ -783,7 +796,7 @@ class SettingsPage(QWidget):
             discord.warning.setVisible(bool(self.cfg.settings.get("discord_presence")) and not valid)
         for key in ("fh1_upscaler", "fh1_output_resolution"):
             if key in self.rows:
-                self.rows[key].setVisible(dlss.supported(self.cfg))
+                self.rows[key].setVisible(paths.IS_MACOS or dlss.supported(self.cfg))
         states, capable = self._dependency_states()
         for key in (native_scene.WIDTH, native_scene.HEIGHT):
             if key in self.rows:
@@ -822,7 +835,7 @@ class SettingsPage(QWidget):
                     style = widget.style()
                     style.unpolish(widget)
                     style.polish(widget)
-                    widget.update()
+                    QWidget.update(widget)  # Item views also overload update(modelIndex).
         self._refresh_gpu_warnings()
 
     def _rows(self, lay, tab, skip=()):
@@ -834,6 +847,31 @@ class SettingsPage(QWidget):
             content = section_card(lay, section, folded=None if fold is None else not fold(self.cfg))
             content.setSpacing(0)
             self.section_contents[section] = content
+            if section == "Apple Silicon":
+                presets = QHBoxLayout()
+                for high, native_hud, name, description, keywords in (
+                    (False, False, "Use responsive driving preset",
+                     "Targets 60 FPS at 720p with FSR 1 and immediate presentation. The picture may tear.",
+                     "720p input lag steering brake latency"),
+                    (True, False, "Use 1440p high-refresh preset",
+                     "Targets 120 FPS with a 540p world and 720p HUD. On a 2× Retina display the window outputs 1440p.",
+                     "120 fps high refresh 1440p Retina 540p"),
+                    (True, True, "Use native 1440p HUD",
+                     "Targets 120 FPS with a 540p world and sharper 1440p gauges, text and menus. "
+                     "Drawing the HUD at full resolution costs GPU time.",
+                     "120 fps high refresh native HUD Retina 540p"),
+                ):
+                    column = QVBoxLayout()
+                    button = QPushButton(name)
+                    button.clicked.connect(lambda checked=False, selected=high, native=native_hud:
+                                           self._use_mac_preset(selected, native))
+                    column.addWidget(button, 0, Qt.AlignLeft)
+                    column.addWidget(label(description, "help"))
+                    column.addStretch()
+                    presets.addLayout(column, 1)
+                    self.search.add(name, tab, section, button, keywords=keywords)
+                content.addLayout(presets)
+                content.addWidget(hline())
             main = [s for s in settings if s.key not in MORE_OPTIONS]
             more = [s for s in settings if s.key in MORE_OPTIONS]
             for i, s in enumerate(main):
@@ -857,6 +895,15 @@ class SettingsPage(QWidget):
         self.rows[s.key] = row
         content.addWidget(row)
         self.search.add_setting(s, row, tab)
+
+    def _use_mac_preset(self, high_refresh, native_hud):
+        self.cfg.apply_mac_driving_preset(high_refresh, native_hud=native_hud)
+        self.rebuild()
+        self.flush()
+        name = "1440p high-refresh" if high_refresh else "Responsive driving"
+        if native_hud:
+            name = "Native 1440p HUD"
+        self.window.status(f"{name} settings saved for the next launch.", False)
 
     def _page(self, title, lead):
         # The category's name is its tab: the page starts with its lead.
@@ -884,7 +931,7 @@ class SettingsPage(QWidget):
             self._web_account_block(lay)
         if g == "Profile":
             self._profile_block(lay)
-        self._rows(lay, g)
+        self._rows(lay, g, skip=("vulkan_device",) if paths.IS_MACOS else ())
         if g == "VR":
             self._vr_extras_block(lay)
         if g == "Graphics":
@@ -991,6 +1038,9 @@ class SettingsPage(QWidget):
 
     # --- graphics card (#52) --------------------------------------------------------
     def _gpu_block(self, lay):
+        if paths.IS_MACOS:
+            self._mac_gpu_block(lay)
+            return
         lay = section_card(lay, "Graphics card")
         vendor = self.cfg.gpu_vendor()
         self.gpu_combo = Combo()
@@ -1029,6 +1079,42 @@ class SettingsPage(QWidget):
         self._gpu_texts()
         self.search.add("Your graphics card", "Graphics", "Graphics card", w, self.gpu_combo,
                         "GPU vendor NVIDIA AMD Intel recommended settings")
+
+    def _mac_gpu_block(self, lay):
+        content = section_card(lay, "Graphics device")
+        self.specs_line = label(specs.describe(self.cfg.pc_specs()), "help")
+        content.addWidget(self.specs_line)
+        setting = replace(schema.BY_KEY["vulkan_device"], kind="choice", choices=[(-1, "Automatic")])
+        self._row(setting, content, "Graphics")
+        self.detect_gpus = QPushButton("Detect GPUs")
+        self.detect_gpus.clicked.connect(lambda: self.window.probe_vulkan(refresh=True))
+        content.addWidget(self.detect_gpus, 0, Qt.AlignLeft)
+        self.refresh_mac_gpus()
+
+    def refresh_mac_gpus(self, checking=False):
+        row = self.rows["vulkan_device"]
+        combo = row.control
+        devices = self.cfg.gpu.get("vulkan") or []
+        selected = self.cfg.settings.get("vulkan_device", -1)
+        with QSignalBlocker(combo):
+            combo.clear()
+            combo.addItem("Automatic", -1)
+            for index, device in enumerate(devices):
+                name = device.get("name") or f"GPU {index}"
+                combo.addItem(name if len(devices) == 1 else f"{name} ({index})", index)
+            if combo.findData(selected) < 0:
+                combo.addItem(f"Unavailable GPU ({selected})", selected)
+                combo.model().item(combo.count() - 1).setEnabled(False)
+            combo.setCurrentIndex(combo.findData(selected))
+        if checking:
+            reason = "Checking for Vulkan devices…"
+        elif not devices:
+            reason = "No Vulkan devices detected. Build the game or try detection again."
+        else:
+            reason = ""
+        row.set_available(not checking and (bool(devices) or selected >= 0), reason)
+        row.set_warning("Select Automatic or an available GPU." if selected >= len(devices) else "")
+        self.detect_gpus.setEnabled(not checking)
 
     def _gpu_texts(self):
         vendor = self.cfg.gpu_vendor()
@@ -1201,8 +1287,11 @@ class SettingsPage(QWidget):
                         "pad_per_user FORZA_PAD_PER_USER controller routing player 1")
 
     def _adv(self, key, value):
+        runtime_changed = key == "game_dir" and value != self.cfg.advanced.get(key)
         self.cfg.advanced[key] = value
         self.touched()
+        if paths.IS_MACOS and runtime_changed:
+            self.window.probe_vulkan(refresh=True)
 
     # Online
     def _online_block(self, lay):
@@ -1473,7 +1562,7 @@ class SettingsPage(QWidget):
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
         self.preview.setFixedHeight(170)
-        self.preview.setStyleSheet("font-family: monospace; font-size: 12px;")
+        self.preview.setStyleSheet(theme.fixed_font_style(12))
         lay.addWidget(self.preview)
         reset = QPushButton("Reset all settings to defaults")
         reset.clicked.connect(self.window.reset_settings)
@@ -1506,7 +1595,7 @@ class SettingsPage(QWidget):
         sw = Switch()
         sw.setChecked(file_dialogs.system(self.cfg))
         sw.setEnabled(file_dialogs.available())
-        sw.setToolTip(f"advanced.{file_dialogs.KEY} in launcher.json (default False)")
+        sw.setToolTip(f"advanced.{file_dialogs.KEY} in launcher.json (default {paths.IS_MACOS})")
 
         def toggled(on):
             self._adv(file_dialogs.KEY, on)

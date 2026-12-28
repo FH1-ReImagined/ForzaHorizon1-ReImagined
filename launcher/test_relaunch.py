@@ -94,9 +94,10 @@ class RelaunchTests(unittest.TestCase):
         self.assertIsNone(server.poll(), "the local server must keep running")
         self.assertEqual(self.wait(s), 0)
         first, second = self.starts()
-        cwd = str(self.dir / "cwd")
-        self.assertEqual(first, [cwd, "", "1", "x"])      # the first start is not a restart
-        self.assertEqual(second, [cwd, "1", "1", "x"])    # the restart is told so, same cwd and env
+        for cwd, *_ in (first, second):
+            self.assertTrue((self.dir / "cwd").samefile(cwd))
+        self.assertEqual(first[1:], ["", "1", "x"])
+        self.assertEqual(second[1:], ["1", "1", "x"])
         self.assertIn("The game restarts itself", self.messages)
         s.cleanup()
         server.wait(timeout=10)
@@ -114,6 +115,15 @@ class RelaunchTests(unittest.TestCase):
         self.assertEqual(restarts, game.RELAUNCH_LIMIT)
         self.assertEqual(len(self.starts()), game.RELAUNCH_LIMIT + 1)
         self.assertIn("The game keeps restarting itself; not starting it again", self.messages)
+
+    @mock.patch.object(game.paths, "IS_MACOS", True)
+    def test_player_stop_wins_over_a_pending_restart(self):
+        s = self.session("75")
+        s.start()
+        self.assertEqual(self.wait(s), game.RELAUNCH_EXIT_CODE)
+        s.stop_requested = True
+        self.assertFalse(s.relaunch())
+        self.assertEqual(len(self.starts()), 1)
 
     def test_restarts_spaced_over_the_window_are_not_limited(self):
         s = self.session("0")

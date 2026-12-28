@@ -23,6 +23,15 @@ inline uint32_t ParseHeight(std::string_view value) {
   return kNativeHeight;
 }
 
+// The guest's ordinary tonemap still fills a 1280x720 composite. The plain Vulkan
+// split can seed its 2x HUD from this composite even when the world is 960x540.
+// Dedicated reconstructors observe their own 720p scene inputs.
+inline bool PlainNative1440Hud(std::string_view upscaler, std::string_view scene_scale,
+                               std::string_view output_width, std::string_view output_height) {
+  return upscaler == "off" && scene_scale == "1" &&
+         output_width == "2560" && output_height == "1440";
+}
+
 inline bool Scaled(uint32_t height) { return height < kNativeHeight; }
 
 // 16:9 at that height: 960x540, 640x360.

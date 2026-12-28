@@ -44,7 +44,8 @@ class FakePlan(SimpleNamespace):
 
 
 # The GPU plugin the prebuild stamp tracks, named as on this OS.
-PLUGIN = "rexgpu-xenos.dll" if paths.IS_WINDOWS else "librexgpu-xenos.so"
+PLUGIN = {"win32": "rexgpu-xenos.dll", "darwin": "librexgpu-xenos.dylib"}.get(
+    sys.platform, "librexgpu-xenos.so")
 
 
 def plan_in(tmp, *extra):
@@ -69,6 +70,27 @@ class ListTests(unittest.TestCase):
         text = path.read_text()
         # Only short hex hashes and small integers: no blob could hide in it.
         self.assertNotRegex(text, r"[0-9A-Fa-f]{17,}")
+
+    def test_only_mac_uses_the_extra_pipelines_and_stamps_them(self):
+        from forza_launcher import shader_share
+        shared = shader_prebuild.list_path()
+        extra = shared.with_name(shader_prebuild.MACOS_LIST_NAME)
+        base = pipeline_list.load_list(shared)
+        additions = pipeline_list.load_list(extra)
+        self.assertEqual(pipeline_list.check_list(additions), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = plan_in(tmp)
+            with mock.patch.object(paths, "IS_MACOS", False):
+                self.assertEqual(shader_share.shipped_list(), base)
+                self.assertEqual(shader_prebuild.identity(plan)["list"], shader_prebuild._sha1(shared))
+            with mock.patch.object(paths, "IS_MACOS", True):
+                combined = shader_share.shipped_list()
+                self.assertEqual(combined, pipeline_list.merge_lists([base, additions]))
+                self.assertGreater(len(combined["pipelines"]), len(base["pipelines"]))
+                stamp = shader_prebuild.identity(plan)["list"]
+                with mock.patch.object(shader_prebuild, "MACOS_LIST_NAME", "missing.json"):
+                    self.assertEqual(shader_share.shipped_list(), base)
+                    self.assertNotEqual(shader_prebuild.identity(plan)["list"], stamp)
 
     def test_encoder_matches_the_sdk_test(self):
         self.assertEqual(pipeline_list.encode_xpl([SAMPLE], "fbo", 0x20260228, 0x20261018), SAMPLE_XPL)
@@ -246,7 +268,14 @@ class OfferAgainTests(unittest.TestCase):
         output = ("--fh1_output_width=1920", "--fh1_output_height=1080")
         default = plan_in(self.tmp, *output)
         base_key = shader_prebuild.store_key(default)
-        self.assertEqual(base_key, {"fh1_output_width": "1920", "fh1_output_height": "1080"})
+        # Windows/Linux stamps are sparse (explicit STORE_ARGS only); Mac stamps also
+        # fill STORE_DEFAULTS. Both omit native scene size until those args are set.
+        self.assertEqual(base_key.get("fh1_output_width"), "1920")
+        self.assertEqual(base_key.get("fh1_output_height"), "1080")
+        self.assertNotIn("fh1_native_scene_width", base_key)
+        self.assertNotIn("fh1_native_scene_height", base_key)
+        if not paths.IS_MACOS:
+            self.assertEqual(base_key, {"fh1_output_width": "1920", "fh1_output_height": "1080"})
         first = plan_in(self.tmp, *output, "--fh1_native_scene_width=1920",
                         "--fh1_native_scene_height=1080")
         wider = plan_in(self.tmp, *output, "--fh1_native_scene_width=2560",
@@ -353,6 +382,76 @@ class OfferAgainTests(unittest.TestCase):
             self.stamp(plan)
             self.assertEqual(shader_prebuild.status(plan)[0], "done")
         self.assertIn("updated", shader_prebuild.status(plan)[1])
+
+    def test_macos_staged_plugin_and_driver(self):
+        plan = plan_in(self.tmp)
+        plugin = plan.cwd / "librexgpu-xenos.dylib"
+        plugin.write_bytes(b"mac plugin")
+        driver = plan.cwd / "vulkan/lib/libMoltenVK.dylib"
+        driver.parent.mkdir(parents=True)
+        driver.write_bytes(b"mac driver")
+        with mock.patch.object(paths, "IS_MACOS", True), mock.patch.object(paths, "IS_WINDOWS", False):
+            self.stamp(plan)
+            # An old stamp looked for the Linux plugin, which is absent in the staged game.
+            stamp = shader_prebuild.read_stamp(plan)
+            stamp["plugin"] = ""
+            stamp.pop("moltenvk")
+            (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+            self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+            self.stamp(plan)
+            (plan.cwd / "librexgpu-xenos.so").write_bytes(b"unrelated")
+            self.assertEqual(shader_prebuild.status(plan)[0], "done")
+            plugin.write_bytes(b"new mac plugin")
+            self.assertIn("updated", shader_prebuild.status(plan)[1])
+            self.stamp(plan)
+            driver.write_bytes(b"new mac driver")
+            self.assertIn("driver", shader_prebuild.status(plan)[1])
+
+    @mock.patch.object(paths, "IS_MACOS", True)
+    def test_metalfx_store_settings_from_toml_and_command_line(self):
+        plan = plan_in(self.tmp)
+        self.stamp(plan)
+        metalfx = ('fh1_upscaler = "metalfx_temporal"\nfh1_output_width = 2560\n'
+                   'fh1_output_height = 1440\nresolution_scale = 2\n')
+        plan.toml_text = metalfx
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        self.stamp(plan)
+        for key, value in (("fh1_upscaler", '"metalfx_spatial"'), ("fh1_output_width", "3840"),
+                           ("fh1_output_height", "2160"), ("resolution_scale", "3")):
+            with self.subTest(key=key):
+                plan.toml_text = "\n".join(f"{key} = {value}" if line.startswith(key + " =") else line
+                                           for line in metalfx.splitlines())
+                self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.toml_text = metalfx.replace("resolution_scale = 2", "resolution_scale = 3")
+        plan.argv += ["--resolution_scale", "2"]
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.toml_text = metalfx + "vulkan_device = 0\n"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.argv.append("--vulkan_device=-1")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    @mock.patch.object(paths, "IS_MACOS", True)
+    def test_old_store_key_matches_explicit_defaults(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true")
+        self.stamp(plan)
+        stamp = shader_prebuild.read_stamp(plan)
+        stamp["stores"] = {"fh1_scene_720p_native_hud": "true"}
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        plan.argv.pop()
+        plan.toml_text = ("resolution_scale = 1\nfh1_scene_720p_native_hud = true\n"
+                          "[vulkan]\ndevice = -1\n")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    @mock.patch.object(paths, "IS_MACOS", False)
+    def test_non_mac_store_stamp_stays_command_line_only(self):
+        plan = plan_in(self.tmp, "--resolution_scale=2", "--vulkan_device=1")
+        self.stamp(plan)
+        self.assertEqual(shader_prebuild.read_stamp(plan)["stores"], {"resolution_scale": "2"})
+        plan.toml_text = 'fh1_upscaler = "dlss"\nresolution_scale = 3\n'
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.remove("--resolution_scale=2")
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
 
     def test_shader_pack(self):
         """The pack the prebuild wrote (ReIGlue 0600): gone, or the setting turned on since, offers it again."""

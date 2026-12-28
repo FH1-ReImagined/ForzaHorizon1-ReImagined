@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -514,6 +515,7 @@ fi
     def apt_calls(self, commands):
         return [row.split(" ", 3)[-1] for row in commands if row.startswith("apt-get ")]
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Ubuntu mirror rewrites use GNU sed -i")
     def test_unresolved_azure_mirror_is_replaced_up_front(self):
         result, commands, mirrors = self.run_apt("update", resolves=False)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -522,6 +524,7 @@ fi
         self.assertIn("https://security.ubuntu.com/ubuntu/", mirrors)
         self.assertEqual(self.apt_calls(commands), ["update"])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Ubuntu mirror rewrites use GNU sed -i")
     def test_azure_failure_during_install_switches_and_updates(self):
         result, commands, mirrors = self.run_apt("install", "-y", "libegl1", azure_errors=1)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -530,6 +533,7 @@ fi
                          ["install -y libegl1", "update", "install -y libegl1"])
         self.assertFalse(any(row.startswith("sleep ") for row in commands))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Ubuntu mirror rewrites use GNU sed -i")
     def test_update_warning_about_azure_switches(self):
         # apt-get update exits 0 when an index fails to download.
         result, commands, mirrors = self.run_apt("update", azure_errors=1, azure_status=0)

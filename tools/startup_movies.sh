@@ -3,7 +3,8 @@
 # Preserve other arguments; the last startup option wins over FORZA_SKIP_MOVIES.
 forza_startup_movie_args() {
     local value="${FORZA_SKIP_MOVIES:-true}" negate=0 neutral=0 arg number
-    STARTUP_MOVIE_ARGS=()
+    # Reserve the first argument for the normalized flag, including when no other flags remain.
+    STARTUP_MOVIE_ARGS=("")
     while [ "$#" -gt 0 ]; do
         arg="$1"; shift
         case "$arg" in
@@ -15,7 +16,9 @@ forza_startup_movie_args() {
             *) STARTUP_MOVIE_ARGS+=("$arg") ;;
         esac
     done
-    value="${value,,}"
+    # The suffix preserves an invalid trailing newline through command substitution.
+    value=$(printf '%s.' "$value" | LC_ALL=C tr 'A-Z' 'a-z')
+    value=${value%.}
     case "$value" in
         true|t|yes|y|on|enable|+) STARTUP_SKIP_MOVIES=true ;;
         false|f|no|n|off|disable|-|0) STARTUP_SKIP_MOVIES=false ;;
@@ -38,5 +41,5 @@ forza_startup_movie_args() {
     if [ "$negate" = 1 ] && [ "$neutral" = 0 ]; then
         if [ "$STARTUP_SKIP_MOVIES" = true ]; then STARTUP_SKIP_MOVIES=false; else STARTUP_SKIP_MOVIES=true; fi
     fi
-    STARTUP_MOVIE_ARGS=(--skip_startup_movies="$STARTUP_SKIP_MOVIES" "${STARTUP_MOVIE_ARGS[@]}")
+    STARTUP_MOVIE_ARGS[0]="--skip_startup_movies=$STARTUP_SKIP_MOVIES"
 }

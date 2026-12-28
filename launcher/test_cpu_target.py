@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from forza_launcher import builder, game, specs  # noqa: E402
+from forza_launcher import builder, game, paths, specs  # noqa: E402
 
 ZEN = "processor\t: 0\nmodel name\t: AMD Custom APU 0405\nflags\t\t: fpu sse sse2 pni ssse3 fma cx16 sse4_1 " \
       "sse4_2 movbe popcnt xsave avx f16c lahf_lm abm bmi1 avx2 bmi2\n\n"
@@ -77,6 +77,7 @@ def env_without_override():
     return {k: v for k, v in os.environ.items() if k != "FORZA_CPU_TARGET"}
 
 
+@mock.patch.object(paths, "IS_MACOS", False)
 class Target(unittest.TestCase):
     def test_v3_only_when_the_cpu_surely_has_it(self):
         with mock.patch.dict(os.environ, env_without_override(), clear=True):
@@ -106,6 +107,7 @@ class Status(unittest.TestCase):
         (rt / ("forza" + builder.EXE)).write_text("")
         patches = [mock.patch.object(builder, "project_dir", return_value=self.root),
                    mock.patch.object(builder, "sources_hash", return_value="sources"),
+                   mock.patch.object(paths, "IS_MACOS", False),
                    mock.patch.dict(os.environ, env_without_override(), clear=True)]
         for p in patches:
             p.start()

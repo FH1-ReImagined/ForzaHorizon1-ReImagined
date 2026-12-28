@@ -156,7 +156,8 @@ class WindowTests(unittest.TestCase):
     def test_same_start_error_is_logged_once(self):
         from forza_launcher import game
         err = RuntimeError("No Forza Horizon save at X")
-        install = type("I", (), {"dir": Path(self.temp.name)})()
+        install = type("I", (), {"dir": Path(self.temp.name),
+                                 "exe": Path(self.temp.name) / "forza"})()
         with patch.object(game, "find_game", return_value=(install, [])), \
                 patch.object(installer, "check_game_folder", return_value=(True, "")), \
                 patch.object(game, "build_plan", side_effect=err), \
