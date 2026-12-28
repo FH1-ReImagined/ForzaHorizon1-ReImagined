@@ -2009,7 +2009,7 @@ compiled, by the Windows build, and has run on no GPU yet.
 
 First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brought 1570
 (#126's merge `4f53094`). ReIGlue's own list then counted 260 commits. The pin then moved to
-`8ee7503` (below).
+`8ee7503` (below), then to `79ee134` (last section).
 
 ## ReIGlue 1590: clear views on their 1x owner by default (#1221)
 
@@ -2039,3 +2039,51 @@ exactness script.
 
 Pinned at `8ee7503`, ReIGlue main at #127's merge commit. Over `4f53094` it brings 1590 (its two
 commits up to `e8cbd43`). ReIGlue's own list now counts 261 commits.
+
+## ReIGlue 1600 to 1790 and 1260: tests, failure paths and diagnostics (#1235, #1085, #400)
+
+With this pin nothing changes for a player at default settings: no picture or speed difference. Each
+change is described from ReIGlue's own list (`docs/reiglue/commits.md`) and its pull request.
+
+Opt-in or test aids, off unless set:
+- 1600 ([ReIGlue #129](https://github.com/FH1-ReImagined/ReIGlue/pull/129)), Direct3D 12:
+  `FORZA_TEST_DXBC_SWITCH` (`off:<hash>[,...]` or `on:<hash>[,...]`) picks the DXBC translator's
+  control-flow form (`switch` or a chain of `if`s) per guest shader, for the green cockpit of #1235.
+  Unset, the pointer stays null and no line is written. Never for play.
+- 1660 ([ReIGlue #135](https://github.com/FH1-ReImagined/ReIGlue/pull/135)), Vulkan: on the opt-in
+  fragment shader interlock path, 2x MSAA reads host sample 3 (not bit 2) as the second guest sample,
+  so the coverage of only the bottom-right sample is no longer lost. Not the default path.
+- 1750 ([ReIGlue #141](https://github.com/FH1-ReImagined/ReIGlue/pull/141)), scaled resolves: with
+  `pre_mask_resolve_l2_block` off (not the default), a CPU write to one page no longer clears the
+  scaled flags of unrelated pages in the same 8 MiB group. The default pre-mask and GPU writes behave
+  as before.
+
+Diagnostics:
+- 1740 ([ReIGlue #140](https://github.com/FH1-ReImagined/ReIGlue/pull/140)): the `GPU slow frames`
+  report (#400) names a cause only when one measured cost covers more than half of the slow
+  intervals; otherwise it says `unclear`. Frame timing and CSV columns are unchanged.
+- 1780 ([ReIGlue #144](https://github.com/FH1-ReImagined/ReIGlue/pull/144)), Direct3D 12: the
+  `fh1_gpu_profile` timestamps (1440, #1085) are read back only for a fence value below the next
+  submission; after a device removal every slot no longer goes to the readback path.
+- 1790 ([ReIGlue #145](https://github.com/FH1-ReImagined/ReIGlue/pull/145)), Direct3D 12 and Vulkan:
+  `fh1_gpu_profile` keeps the time of submissions that finish after the report that counted their
+  frame, and puts it into the next report. Shutdown drops the old ledger callbacks and partial report.
+
+Failure paths and build:
+- 1610 ([ReIGlue #130](https://github.com/FH1-ReImagined/ReIGlue/pull/130)), Direct3D 12: an upload
+  page is released once, by its `ComPtr`, when `Map` fails (a manual release had dropped the only
+  reference before the destructor ran).
+- 1690 ([ReIGlue #134](https://github.com/FH1-ReImagined/ReIGlue/pull/134)), SPIR-V: a texture fetch
+  with a fractional raster and only one axis scaled no longer selects the missing texel-offset
+  reciprocal of the other axis (it emitted ID zero). The game's split renderer currently needs equal
+  draw scales.
+- 1700 ([ReIGlue #138](https://github.com/FH1-ReImagined/ReIGlue/pull/138)), build: the FSR 3 and SMAA
+  downloads retry temporary errors up to twice, and each download is checked against its SHA-256 pin
+  before it replaces a cached file.
+
+macOS only:
+- 1260 ([ReIGlue #94](https://github.com/FH1-ReImagined/ReIGlue/pull/94)): the Saving Content
+  backdrop stays on the HUD layer on macOS with the native HUD. No other platform is touched.
+
+Pinned at `79ee134`, ReIGlue main at #94's merge commit. Over `8ee7503` it brings 1600, 1610, 1660,
+1690, 1700, 1740, 1750, 1780, 1790 and 1260.
