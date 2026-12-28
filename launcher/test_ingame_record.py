@@ -2290,6 +2290,33 @@ class RoundEightTests(RecordBase):
         self.assertEqual(ingame.in_game_notes(self.cfg), {})
         self.assert_agree()
 
+    def test_a_waiting_preset_stays_over_a_save_of_msaa_scene_resolution_alone(self):
+        # Resolution preset 1440p waits (the file locked); the game's Save of MSAA scene resolution alone leaves the
+        # group's other rows as they were: the waiting preset goes in with the Save's Render scale.
+        self.fsr3(False)
+        self.cfg.settings["resolution"] = "1440p"
+        with self.lock_writes():
+            self.cfg.save()
+        self.assertEqual(self.rows()["output"], "1080p")
+        self.game_save(resolution_scale="2")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["resolution_scale"]), ("1440p", 2))
+        self.assertEqual((self.rows()["output"], self.rows()["resolution_scale"]), ("1440p", "2"))
+        self.assert_agree()
+
+    def test_the_fallback_is_kept_through_a_damaged_file_the_game_then_writes_anew(self):
+        # The look at a damaged file keeps the record's fallback entries (nothing of the file is known then); the
+        # game's next Save writes the file anew with the fallback's pair: still the launcher's.
+        RoundSevenTests.native_aa_at_720p(self)
+        rows = self.rows()
+        self.file.write_bytes(b"{\"version\": 1, \"settings\": {")
+        self.take_in(quiet=True)
+        self.file.unlink()
+        self.game_save(**{**{k: rows[k] for k in ingame.RENDER if k in rows}, "resolution_scale": "2"})
+        self.take_in()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        RoundSevenTests.back_to_1440p(self)
+
     def test_a_waiting_change_is_written_into_a_folder_without_a_file(self):
         self.game_save(frame_rate="60")
         self.take_in()
