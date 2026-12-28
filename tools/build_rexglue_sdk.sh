@@ -186,11 +186,15 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1590 (ReIGlue #127): Vulkan: vulkan_clear_view_on_owner (1510) on by default: at render scale 1
 # without the upscalers' separate scene and HUD or VR, the sun shadow map's clears no longer cost two
 # depth transfers each (about 12 ms a frame on an Intel UHD) (#1221).
-# The pin is ReIGlue main at #127's merge commit (1590 since 4f53094).
+# and 1600, 1610, 1660, 1690, 1700, 1740, 1750, 1780, 1790 (ReIGlue #129, #130, #135, #134, #138, #140,
+# #141, #144, #145): a Direct3D 12 shader test aid (off unless FORZA_TEST_DXBC_SWITCH is set), failure-path
+# and diagnostics fixes and the opt-in interlock path's 2x coverage: no change at default settings.
+# and 1260 (ReIGlue #94): macOS only, the Saving Content backdrop (no change elsewhere).
+# The pin is ReIGlue main at #94's merge commit (1590 since 4f53094; the ten above since 8ee7503).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=8ee75037256a13c06d33eca05501b38d0e564840  # ReIGlue main at #127's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510, 1370, 1550, 1470, 1560, 1570, 1590
+REIGLUE_COMMIT=79ee134c1c7467b7bbc28dc92c411d11a43adc55  # ReIGlue main at #94's merge (over #127's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510, 1370, 1550, 1470, 1560, 1570, 1590) + 1600, 1610, 1660, 1690, 1700, 1740, 1750, 1780, 1790, 1260
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
