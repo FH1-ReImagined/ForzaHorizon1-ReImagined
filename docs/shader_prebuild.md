@@ -602,18 +602,35 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
    pack only when its own build wrote it for its exact configuration. Advanced > *Keep
    translated shaders* (`vulkan_shader_pack`) off: no pack.
 4. Write a stamp (`launcher.json` beside the files): launcher version, list SHA-1, GPU
-   plugin size and time, the arguments that choose the stores (`--gpu_backend`,
+   plugin size and time, the Vulkan settings that choose the stores (`--gpu_backend`,
    `--render_target_path_vulkan`, `--fh1_upscaler`, `--fh1_scene_720p_native_hud`,
    `--fh1_native_scene_scale`, `--fh1_output_width/height`, `--resolution_scale`), the
    driver cache files (`shaders/local/*.vkpc`, named after the GPU and driver), whether the
-   pack was on and the packs this run wrote.
+   pack was on and the packs this run wrote. Command-line options take precedence over
+   `REX_` environment variables, which take precedence over `forza.toml`.
+
+   For the device the SDK logged, the launcher also records the pipeline cache UUID
+   when one filename matches in an active folder. With the same adapter request, a
+   different UUID at that path prompts another prebuild. The stamp also lists the
+   selected files that held entries. If one now has a valid header with zero entries,
+   the launcher offers prebuild again. Other changes in entry count are normal.
+   This reads only the 64-byte header of each selected file (ReIGlue formats 2 and 3), checking its checksum and
+   filename fields. Older stamps and unrecognized headers keep the file presence
+   check. This cannot tell whether a new driver accepts an unchanged file.
+
+   After a change of Vulkan device index, a clean non-VR Play can confirm the new
+   selection. If the game logged that index in use and a recorded folder has no
+   surviving entry for that card, the launcher offers prebuild again. It keeps this
+   observation in memory for the current launcher, tied to the same settings and
+   stamp. It never transfers the other card's UUID. Without a confirmed selection
+   the usual file check still applies.
 
 The card shows Optional (never run, on Direct3D 12 outside the Intel case below, on an Intel Vulkan driver the launcher
 warns about, or when the game has stored 1,000 pipelines or more already), Done (pipelines, "their shaders translated" when the pack is there, and time), or
 Recommended with the reason: it has never run (#1258, [measured below](#the-first-drive-with-and-without-it-1258);
 Play shows a note then too), the graphics settings changed, the launcher or the
-game (plugin) was updated, the driver changed (the SDK deletes the driver cache file of an
-earlier driver of the same GPU, so the stamp's files are gone), the translated shaders were
+game (plugin) was updated, the driver changed (the launcher checks the active stores first
+because the SDK only removes old files there for the same GPU), the translated shaders were
 deleted, or the pack setting was off at the last prebuild and is on now. Every start imports
 the list anyway; the step only moves the compile out of play and the first start, and the
 translation out of every start.
