@@ -1086,7 +1086,7 @@ class Direct3D12ForTheIntelDriverPages(unittest.TestCase):
     def test_the_prebuild_card_says_recommended_only_for_the_launchers_direct3d_12(self):
         asked = []
 
-        def fake_status(plan, problem, vendor="", recommend_first=False):
+        def fake_status(plan, problem, vendor="", recommend_first=False, last_play=None):
             asked.append(recommend_first)
             return ("recommended", "why") if recommend_first else ("none", "what")
         for prepare, badge, lead in ((self.launchers_d3d12(UHD620), "Recommended", "Recommended on this PC. "),
@@ -1097,8 +1097,9 @@ class Direct3D12ForTheIntelDriverPages(unittest.TestCase):
                     mock.patch("forza_launcher.game.find_game", return_value=(object(), [])), \
                     mock.patch("forza_launcher.game.build_plan", return_value=None), \
                     mock.patch("forza_launcher.shader_prebuild.build_problem", return_value=""), \
-                    mock.patch("forza_launcher.shader_prebuild.status", side_effect=fake_status):
+                    mock.patch("forza_launcher.shader_prebuild.status", side_effect=fake_status) as status:
                 win.setup._refresh_prebuild(False)
+            self.assertIsNone(status.call_args.kwargs["last_play"])
             self.assertEqual(win.setup.c4.badge.text(), badge)
             self.assertTrue(win.setup.c4.lead.text().startswith(lead), win.setup.c4.lead.text())
             self.assertEqual(win.setup.msg4.text(), "why" if badge == "Recommended" else "what")
@@ -1111,8 +1112,9 @@ class Direct3D12ForTheIntelDriverPages(unittest.TestCase):
             with mock.patch("forza_launcher.game.find_game", return_value=(object(), [])), \
                     mock.patch("forza_launcher.game.build_plan", return_value=None), \
                     mock.patch("forza_launcher.shader_prebuild.build_problem", return_value=""), \
-                    mock.patch("forza_launcher.shader_prebuild.status", side_effect=fake_status):
+                    mock.patch("forza_launcher.shader_prebuild.status", side_effect=fake_status) as status:
                 win.setup._refresh_prebuild(False)
+            self.assertIsNone(status.call_args.kwargs["last_play"])
             return win.setup.c4.badge.text()
         with mock.patch.object(gpu, "IS_WINDOWS", True):
             self.assertEqual(card(), "Recommended")
