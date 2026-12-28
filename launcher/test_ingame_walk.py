@@ -176,6 +176,8 @@ class World:
         self.known = None
         self.wrote = {}
         self.look_read = False
+        self.unlooked = False     # the file was deleted by hand since the launcher's last look
+        self.observed = {}        # the file as a refused write of the launcher read it back since its last look
 
     # --- the file -------------------------------------------------------------------------------------------
     def file(self, folder=None):
@@ -227,6 +229,7 @@ class World:
         cfg = cfg or self.cfg
         held = set((cfg.d.get("graphics_rows") or {}).get("held") or {})
         self.known = {k: v for k, v in rows.items() if k in ingame.ROWS and k not in held}
+        self.observed = {}
         wanted = ingame.rows_of(cfg)
         snap = {k: cfg.settings.get(k) for k in SEVEN}
         wrote = dict(self.wrote)
@@ -295,12 +298,14 @@ class World:
         self.write_file(json.dumps({"version": 1, "settings": current}).encode())
         wrote = self.wrote
         for row, value in rows.items():
+            if old.get(row) == value:
+                continue   # the screen stored it again with the pair: the file's row did not change
             for key, setting in self.saved_settings(row, value, rows).items():
                 if row in wrote and wrote[row][0] == value == (self.known or {}).get(row) and \
                         wrote[row][1].get(key) != setting:
-                    # the value the launcher wrote there for another setting of its own (Play's fallback, ...): not
-                    # the player's choice, the setting stays
-                    self.ledger[key] = ("G", wrote[row][1].get(key), row)
+                    # back to the value the launcher wrote there for another setting of its own (Play's fallback,
+                    # ...) since its last look: no change to the launcher, the setting stays as it is
+                    self.ledger[key] = ("G", self.cfg.settings.get(key), row)
                     continue
                 wait = self.waiting_file.get(key)
                 if wait and wait[1] == self.file_value(key, current) and self.file_value(key, old) is not None and \
@@ -314,8 +319,10 @@ class World:
             del self.ledger["resolution_scale"]   # the scale an earlier Save of SMAA ran at: this pair replaces it
         if rows.get("anti_aliasing") == "smaa" and self.cfg.settings.get("resolution_scale") not in (1, 2, 3) and \
                 "resolution_scale" not in current:
-            # SMAA runs at the output's own scale: what the game runs with that Save (RenderStartFlags)
-            output = rows.get("output") or self.cfg.settings.get("resolution") or "720p"
+            # SMAA runs at the output's own scale: the Save's new Output, else the launcher's Resolution preset (an
+            # Output the Save left as it was changes no setting)
+            output = rows.get("output") if rows.get("output") not in (None, old.get("output")) else \
+                self.cfg.settings.get("resolution")
             self.ledger["resolution_scale"] = ("G", int(ingame.SCALE_OF.get(output, "1")), "anti_aliasing")
 
     @staticmethod
@@ -373,13 +380,13 @@ class World:
         cfg.d = zlib.compress(json.dumps(cfg.d).encode())   # small while it waits in the frontier
         return (cfg, zlib.compress(self.path.read_bytes()) if self.path.exists() else None, files,
                 (self.session, self.locked, self.armed, dict(self.ledger), dict(self.seen), self.tick,
-                 dict(self.waiting_file), json.dumps([self.known, self.wrote])))
+                 dict(self.waiting_file), json.dumps([self.known, self.wrote, self.unlooked, self.observed])))
 
     def restore(self, snap):
         cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting,
                                     known) = snap
         self.waiting_file = dict(waiting)
-        self.known, self.wrote = json.loads(known)
+        self.known, self.wrote, self.unlooked, self.observed = json.loads(known)
         self.wrote = {r: tuple(v) for r, v in self.wrote.items()}
         packed, cfg.d = cfg.d, None
         self.cfg = copy_config(cfg)
@@ -415,7 +422,8 @@ class World:
                            self.cfg.d.get("last_graphics_import") == now, self.session, self.locked, self.armed,
                            sorted(self.ledger.items()), sorted(self.waiting_file.items()),
                            getattr(self.cfg, "_graphics_write_state", None) is not None,
-                           {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}, self.known, self.wrote],
+                           {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}, self.known, self.wrote,
+                           self.unlooked, self.observed],
                           sort_keys=True, default=str)
 
 
@@ -508,8 +516,7 @@ class Walk:
             w.cfg.advanced["data_root"] = str(there)
             w.cfg.save()
             w.look()
-            w.ledger.clear()   # (invariant 7 checks that the move changed no setting the player did not change)
-            w.waiting_file.clear()
+            # (a copy holds what the launcher last saw: its values and a change still waiting stay, rule 7)
 
         def restart():
             w.load()
@@ -553,7 +560,6 @@ class Walk:
 
         def damage():
             w.write_file(b"{\"version\": 1, \"settings\": {")
-            w.known = {}   # (the file's rows are gone: a Save writes them anew)
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
 
@@ -562,7 +568,7 @@ class Walk:
             if w.file().exists():
                 w.file().unlink()
                 w.tick += 1
-                w.known = {}
+                w.unlooked = True   # (the launcher has not looked since: the file as it is now is not known)
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
 
@@ -598,6 +604,9 @@ class Walk:
                     world.injected = True
                     world.free_look = False
                     save_car_now()   # the game holds the file open while it Saves, then renames its Save in
+                    # (the launcher reads the file back after the refusal: a row that differs from that at the next
+                    # look is news too)
+                    world.observed = {**read_rows(Path(dst)), **world.observed}
                     raise PermissionError(13, "in use by the game")
                 if world.locked:
                     world.free_look = False
@@ -606,6 +615,7 @@ class Walk:
                 real_replace(src, dst)
                 world.seen[str(Path(dst).parent)] = world.stamp(Path(dst).parent)
                 world.remember(read_rows(Path(dst)), world.writing or world.cfg)
+                world.unlooked = False
                 return
             real_replace(src, dst)
 
@@ -644,7 +654,7 @@ class Walk:
         def import_pending(cfg, *args, **kwargs):
             folder = Path(cfg.data_home())
             before = {k: cfg.settings.get(k) for k in SEVEN}
-            rows_then, known = read_rows(folder / ingame.FILENAME), world.known
+            rows_then, known = read_rows(folder / ingame.FILENAME), (world.known, dict(world.observed))
             world.looking, world.look_read = True, False
             try:
                 return real_import(cfg, *args, **kwargs)
@@ -657,6 +667,8 @@ class Walk:
                     world.remember(read_rows(folder / ingame.FILENAME), cfg)   # (with what the look wrote)
                 elif world.look_read:
                     world.remember(rows_then, cfg)   # what the look read (a Save landed while it wrote)
+                if world.look_read:
+                    world.unlooked = False
 
         def save_car_now():
             world.save_car()
@@ -686,12 +698,16 @@ class Walk:
 
     def check_seven(self, cfg, before, rows_then, known):
         """Invariant 7, at each look: a setting the look changed comes from a row the file holds otherwise than when
-        the launcher last looked at it or wrote it (in any data folder: a move to a copy is no Save)."""
-        if known is None:
-            return   # a file this launcher never looked at: what it holds is what the game runs (the file wins)
+        the launcher last looked at it or wrote it (in any data folder: a move to a copy is no Save), or than a
+        refused write of the launcher read it back since."""
+        known, observed = known
+        if known is None or any(row not in rows_then for row in known):
+            return   # a file this launcher never looked at, or one written anew (rows it held are gone): its rows
+                     # are what the game runs (the file wins)
         for key, value in before.items():
-            if cfg.settings.get(key) != value and not any(rows_then.get(row) != known.get(row)
-                                                         for row in ROWS_OF.get(key, (key,))):
+            if cfg.settings.get(key) != value and not any(
+                    rows_then.get(row) != known.get(row) or (row in observed and rows_then.get(row) != observed[row])
+                    for row in ROWS_OF.get(key, (key,))):
                 self.problem(f"7: a look changed {key} {value!r} -> {cfg.settings.get(key)!r}, but its rows "
                              f"{ROWS_OF.get(key, (key,))} hold what the launcher last saw")
 
@@ -700,7 +716,7 @@ class Walk:
         """The launcher has looked at its data folder's file as it is now."""
         w = self.w
         record = w.cfg.d.get("graphics_rows") or {}
-        return record.get("folder") == str(w.cfg.data_home()) and record.get("stamp") == w.stamp()
+        return record.get("folder") == str(w.cfg.data_home()) and record.get("stamp") == w.stamp() and not w.unlooked
 
     def check(self):
         armed, self.w.armed = self.w.armed, ""   # the checks' own reads never meet an injected failure
