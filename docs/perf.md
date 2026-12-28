@@ -150,6 +150,114 @@ Reading them:
   waits), present steps N ms` in minutes the timers ran (so with the CSV), followed by `; decoder N ms
   CPU (N us a draw)` only with the split command processor (only when the decoder's CPU time is above
   0); otherwise the line reads as before.
+- The game's own threads, which the frame can wait for instead, are in the `Render thread minute`
+  line (next section).
+
+## Render thread minute (#607)
+
+Always on (`src/hooks/render_meter.cpp`; the arithmetic in `src/platform/render_meter.h`): one
+`forza.log` line a minute (the first a minute after the render thread's first frame), next to the
+GPU plugin's `GPU minute` line. It says where the game's render thread spends its frames, and how
+busy the main loop is:
+
+```
+Render thread minute N: F fps; a frame: T ms = B busy + G waiting for the GPU + M for a main frame
+  + H for the HUD worker + O off the CPU in no timed wait (CPU C ms, D draw calls, L command lists,
+  W GPU waits); main loop F' frames a second, a frame: T' ms = C' CPU + S render sync + O' off the
+  CPU in no timed wait (Q of it in its wait for room in the render thread's queue)
+```
+
+(one line in the log). A frame here is the render thread's, from one VdSwap to the next; the
+`GPU minute` line's are the command processor's. All values are ms a frame, averaged over the
+minute.
+
+| Field | What it is | Where it is timed |
+| --- | --- | --- |
+| `busy` | The render thread's CPU time outside its waits: CPU minus the GPU waits' part before they block and the CPU time of the sleeps for a main frame (see below). It includes the render loop's passes that found nothing to draw (the render thread's jobs, the gamma ramp, their spin and yields before they sleep) | |
+| `waiting for the GPU` | Wall time in the D3D library's waits for the GPU to pass a point of its ring, from the wait's start to its last poll's return. The GPU's progress is what the command processor (the decoder and the recorder) has written, so this is the render thread waiting for the GPU emulation, not for the graphics card itself. Most of it is the fence loop (the waits for the previous frames' swaps); at a frame cap the cap is spent here, since the swaps end on a guest vblank | `gpu_wait.cpp` (`sub_829F03B0`, `sub_829F04A8`), in every `gpu_wait_blocking` mode |
+| `for a main frame` | Wall time asleep in the render loop's passes that had no main frame (and no job or message) to take: `render_idle.cpp`'s sleep loops (50 us steps, at most 1 ms a loop, until a main frame or a job comes). This is the render thread waiting for the main loop | `render_idle.cpp`, two thread CPU time reads on one loop in 16 |
+| `for the HUD worker` | Waits for the HUD command buffer worker: a slot, or the event the worker sets once per main frame at the pass's end | `ffcb_wake.cpp`, through `frame_time.cpp`'s `render_hold` |
+| `off the CPU in no timed wait` | The frame minus the CPU time minus the blocked parts of the waits above: waiting for a free CPU, the game's other kernel waits and locks, page faults. This is the meter's unaccounted time | |
+| `CPU` | The render thread's CPU time (Linux `CLOCK_THREAD_CPUTIME_ID`; Windows the thread's cycles at the time stamp counter's rate, checked once against `GetThreadTimes` after the first minute: `Render thread minute: CPU time from thread cycles is N% of GetThreadTimes'`) | once a frame, at VdSwap |
+| `draw calls`, `command lists` | The render thread's DrawVertices and DrawIndexedVertices calls, and its RunCommandBuffer calls (the game's prerecorded lists, car clones and the HUD ring's replays). Not the command processor's draws: a list holds many. The disc build counts no draw calls (its line leaves them out) | `native_device.cpp` flush points, `cockpit_gauges.cpp` |
+| `GPU waits` | How many of those waits polled at least once | |
+| main loop | Its frames are its calls of the frame time function (`sub_8247C168` from the main loop); `render sync` is its blocked waits for the render thread there (render sync away from 30 fps, the wait for a render pass held for seconds, #725); its `wait for room in the render thread's queue` (Title Update 4: the yield loop in `sub_82424B80`, the main loop's FORZA_STALL chains of #167) is yields, on the CPU or not, so it is part of its CPU and off time | `frame_time.cpp`, `render_meter.cpp` |
+
+The parts add up: `busy + the three waits + off = frame` exactly. The waits are counted whole
+(wall clock), and their time on the CPU is taken out of the CPU time for `busy`: a GPU wait's first
+20 us (a spin) and its yields up to 200 us, taken to be on the CPU (a yield that gave the core away
+makes `busy` lower by that time), and the CPU time of the sleep loops (their wakeups every 50 us:
+about 3% of the loop, 0.9 ms of a 30 ms wait; one loop in 16 is measured, the others are counted
+at the same share). `off` is then the frame minus the CPU time minus the waits' blocked parts.
+
+How to read it with the `GPU minute` line:
+- The render thread `busy` nearly all of the frame: it is what the frame waits for.
+- Waiting `for a main frame`: the main loop is behind it (its CPU a frame, in the same line, then
+  fills its frame). At a frame cap the cap is spent here or in the GPU waits, as the two loops'
+  phase falls: the main loop is released on a guest vblank, and the swap ends on one.
+- Waiting `for the GPU`: the render thread is ahead of the command processor (the decoder, the
+  recorder, the graphics card behind them, or the frame cap's vblank); the `GPU minute` line says
+  which (its `ring empty` is the decoder waiting for the render thread's commands, the reverse
+  case).
+- Away from 30 fps, while the render thread's frames take longer than the target, render sync
+  (`frame_time.cpp`) holds each main frame until the render thread has swapped: the main loop's
+  `render sync` time is then the render thread's frame, and the render thread waits `for a main
+  frame` while the main loop makes the next one. `FORZA_RENDER_SYNC=0` turns that off.
+- A large `off the CPU` is the thread waiting for a free CPU or in an untimed wait (a lock, another
+  kernel wait). On Linux `/proc/<pid>/task/<tid>/schedstat`'s run-queue time tells the first; the
+  log names the OS thread ids of the render thread and the main loop once
+  (`Render thread minute: the render thread is OS thread N`).
+
+`--fh1_thread_cost_csv=<file>` (testing, hidden) writes the same for every render thread frame,
+with the waits' blocked parts, the fence loop's share and the main loop's frames that ended in it
+(`src/platform/render_meter.h` `kCsvHeader`; `epoch` is the system clock as in the frame cost
+CSV, `t` the seconds since the render thread's first frame; rows flushed once a second).
+`tools/thread_cost_report.py THREAD.csv [--from T --to T] [--cost COST.csv] [--threads
+threads.jsonl --render-tid N --main-tid M] [--check]` prints a span's averages, the frame cost
+CSV's over the same wall clock, `/proc`'s CPU and run-queue time of the two threads (from
+`tools/thread_stats.py sample`), and checks that the parts add up and the CPU agrees with `/proc`.
+
+Measured (2026-12-28, Linux, Ryzen 7 7800X3D, RX 9060 XT on RADV, Title Update 4, the built-in
+benchmark's measured minute unless said; `/proc` from `tools/thread_stats.py`):
+
+| Run | Frame | Busy | GPU waits | Main frame waits | HUD | Off | Render CPU: meter / `/proc` | Main loop a main frame: CPU, render sync, off |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 30 fps (the default), 8 cores, split | 33.34 | 3.24 | 0.00 | 29.99 | 0.00 | 0.11 | 4.149 / 4.151 | 2.91, 0.00, 30.43 |
+| uncapped (`--frame_rate=240`), 8 cores, split | 5.82 | 3.12 | 1.19 | 1.40 | 0.01 | 0.11 | 3.396 / 3.395 | 2.15, 3.58, 0.09 |
+| the same with `FORZA_RENDER_SYNC=0` | 5.98 | 2.24 | 3.32 | 0.00 | 0.05 | 0.36 | 2.625 / 2.625 | 2.12, 0.00, 2.05 (1.43 main frames a frame) |
+| uncapped, 4 cores (`taskset -c 0-3`, unsplit) | 6.29 | 2.83 | 2.08 | 1.13 | 0.01 | 0.24 | 3.224 / 3.220 | 2.11, 4.02, 0.16 |
+| free roam driving, 30 fps, 8 cores | 33.34 | 2.58 | 11.71 | 19.02 | 0.00 | 0.02 | 3.310 / 3.311 | 2.56, 0.00, 30.78 |
+| the pause menu over it | 33.34 | 2.64 | 13.58 | 17.12 | 0.00 | 0.00 | 3.301 / 3.299 | 0.74, 0.00, 32.60 |
+
+- The parts add up in every row of every run (`--check`); `off`, the unaccounted share, is 0.0-0.4
+  ms (under 1% of a capped frame, 2-6% of an uncapped one; `/proc`'s run-queue wait of the render
+  thread was 0.15-0.46 ms a frame, part of it inside the timed waits). The CPU time agrees with
+  `/proc` within 0.2% for both threads.
+- A worked example, the 30 fps benchmark minute: 33.3 ms = 3.2 busy + 0.0 for the GPU + 30.0 for a
+  main frame + 0.1 off. The render thread does its 4.1 ms of CPU work (0.9 ms of it the sleeps'
+  wakeups) and then sleeps until the main loop's next frame: the frame is the 30 fps cap, set by the
+  main loop's vblank release. The `GPU minute` line of the same minute: the recorder 4.6 ms of CPU,
+  the decoder 3.3 ms, its ring empty 5.3 ms (it trails the render thread's commands) and 23.9 ms in
+  the other game waits (the vblank). In another run at the same settings the cap fell in the GPU
+  waits instead (27 ms of fence waits): which of the two it is depends on the phase of the main
+  loop's release against the swaps' vblank.
+- Uncapped, the recorder is the chain (CPU 4.7 ms of a 5.8 ms frame, the decoder's ring empty 0.2
+  ms): the render thread is busy 54% of the frame and waits 20% for the GPU emulation and 24% for
+  the main frame that render sync held until its swap. Without render sync that wait becomes GPU
+  waits and the frame rate is the same at the same draws (167.4 against 168.7 fps).
+- Paused, the main loop's CPU falls from 2.6 to 0.7 ms a frame (the simulation stops); the render
+  thread draws the world behind the menu as before.
+
+**Cost.** Ten uncapped benchmarks, interleaved, each alone on the PC: five with the meter (three
+of them writing its CSV), five built from the same commit without it. On screen 181.8 fps with it
+(sd 8.7, 171.8-192.9) and 179.1 without (sd 13.9, 164.6-200.1): no difference inside a run-to-run
+spread of 10%, which the traffic sets (4,220 to 5,129 draws a frame). The main loop's CPU a frame:
+2.15 and 2.15 ms. The render thread's CPU a frame against its draws was 0.14 ms higher with the
+meter than the line through the five runs without it (those scatter 0.10 ms around it); the meter's
+own work adds up to a few us a frame, so most of that is not explained. Those runs read the thread
+CPU time around every sleep loop (about 0.5 us a read, 266 reads a frame at 30 fps); one loop in 16
+now. The cost per event: a thread CPU time read 0.51 us on this PC (`CLOCK_THREAD_CPUTIME_ID`), a
+steady clock read 18 ns.
 
 - **Direct3D 12 does not measure everything yet.** There these columns are always 0, which means
   "not measured", not "none": `shaders`, `shader_ms`, `pipelines`, `pipeline_ms`, `render_targets`,

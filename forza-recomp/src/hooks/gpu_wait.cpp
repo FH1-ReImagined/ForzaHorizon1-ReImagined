@@ -37,6 +37,11 @@
 // thread stays on it). FORZA_GPU_WAIT=block|sleep|spin overrides it: sleep is the old
 // waits, spin the game's loop. FORZA_GPU_WAIT_LOG=1 logs the waits every 10 s (count, total
 // and longest time, polls, blocks on the word and those that ran into the 1 ms limit).
+// Every wait's time (its start to its last poll's return, and how much of it blocked or slept)
+// goes to the render thread meter (render_meter.h), in every mode: one clock read a poll, as
+// before, and one more after a poll that gave the core away.
+
+#include "render_meter.h"
 
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
@@ -246,19 +251,23 @@ uint32_t ToStored(uint32_t value) {  // the guest's big-endian word as it sits i
   return (value >> 24) | ((value >> 8) & 0xFF00) | ((value << 8) & 0xFF0000) | (value << 24);
 }
 
+// What a poll did between its check and its return (for the meter).
+enum class Gave { kNothing, kYield, kSleep };
+
 // `compared`: the value of the GPU's word the swap loop just compared (it had not passed),
 // else 0 with `known` false.
-void BetweenPolls(uint8_t* base, Clock::time_point now, bool known, uint32_t compared) {
+Gave BetweenPolls(uint8_t* base, Clock::time_point now, bool known, uint32_t compared) {
   WaitState& w = t_wait;
   const auto waited = now - w.start;
-  if (waited < kSpin) return;
+  if (waited < kSpin) return Gave::kNothing;
   if (waited < kYield) {
     rex::thread::MaybeYield();
-    return;
+    return Gave::kYield;
   }
   if (GetMode() != Mode::kBlock) {  // the waits before gpu_wait_blocking
 #ifdef _WIN32
     rex::thread::MaybeYield();
+    return Gave::kYield;
 #else
 #ifdef __linux__
     if (!w.slack_set) {
@@ -268,15 +277,20 @@ void BetweenPolls(uint8_t* base, Clock::time_point now, bool known, uint32_t com
 #endif
     timespec ts{0, kSleepNs};
     nanosleep(&ts, nullptr);
+    return Gave::kSleep;
 #endif
-    return;
   }
   if (known) {
     if (uint32_t* word = GpuWord(base, w.device)) {
-      if (BlockOnWord(w, word, ToStored(compared))) return;
+      if (BlockOnWord(w, word, ToStored(compared))) return Gave::kSleep;
     }
   }
-  SleepStep(w);
+  SleepStep(w);  // a sleep (a yield where Windows has no high-resolution timer)
+  return Gave::kSleep;
+}
+
+int64_t Ns(Clock::time_point t) {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
 }
 
 }  // namespace
@@ -286,6 +300,7 @@ extern "C" REX_FUNC(__imp__sub_829F03B0);
 extern "C" REX_FUNC(sub_829F03B0) {
   EndOfWait();  // a wait that ended without its end call (the loop's early exits)
   t_wait.start = Clock::now();
+  forza::render_meter::GpuBegin(Ns(t_wait.start));
   t_wait.polls = 0;
   t_wait.device = ctx.r4.u32;
   __imp__sub_829F03B0(ctx, base);
@@ -301,7 +316,15 @@ extern "C" REX_FUNC(sub_829F04A8) {
   WaitState& w = t_wait;
   w.polls++;
   const Mode mode = GetMode();
-  if (mode == Mode::kSpin && !Log()) return;
   w.last_poll = Clock::now();
-  if (ctx.r3.u32 != 0 && mode != Mode::kSpin) BetweenPolls(base, w.last_poll, known, compared);
+  const Gave gave = ctx.r3.u32 != 0 && mode != Mode::kSpin
+                        ? BetweenPolls(base, w.last_poll, known, compared)
+                        : Gave::kNothing;
+  const int64_t polled = Ns(w.last_poll);
+  if (gave == Gave::kNothing) {
+    forza::render_meter::GpuPoll(polled, 0, known);
+  } else {
+    const int64_t end = forza::render_meter::NowNs();
+    forza::render_meter::GpuPoll(end, gave == Gave::kSleep ? end - polled : 0, known);
+  }
 }

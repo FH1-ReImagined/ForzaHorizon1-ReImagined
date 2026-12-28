@@ -29,6 +29,10 @@
 // (Windows 10 1803 and later; Sleep and SleepEx count whole milliseconds), and on older
 // versions, which have none, a yield (SwitchToThread) in its place.
 // FORZA_RENDER_IDLE=spin keeps the game's loop; FORZA_RENDER_IDLE_LOG=1 logs every 10 s.
+// The time slept here also goes to the render thread meter (render_meter.h: waiting for a main
+// frame).
+
+#include "render_meter.h"
 
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
@@ -217,6 +221,8 @@ void WaitForWork(PPCContext& ctx, uint8_t* base, Pass pass) {
     return;
   }
   const auto start = now, deadline = now + kMaxWait;
+  const bool sampled = forza::render_meter::SampleSleep();
+  const uint64_t cpu_start = sampled ? forza::render_meter::CpuNs() : 0;
   bool woke = false;
   while (now < deadline) {
     SleepStep(s);
@@ -229,6 +235,9 @@ void WaitForWork(PPCContext& ctx, uint8_t* base, Pass pass) {
   s.stats.waits++;
   if (!woke) s.stats.timeouts++;
   s.stats.waited += now - start;
+  forza::render_meter::Asleep(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(now - start).count(),
+      sampled ? int64_t(forza::render_meter::CpuNs() - cpu_start) : 0, sampled);
 }
 
 }  // namespace
