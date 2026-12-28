@@ -1,7 +1,7 @@
 """Review and edit a local crash report before opening a GitHub issue draft."""
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout)
+                               QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from .. import browser, crash_report, paths
 from .widgets import label
@@ -88,15 +88,24 @@ class CrashReportDialog(QDialog):
         url = crash_report.issue_url(title, body)
         copied = url is None
         if copied:
-            # Large logs cannot fit in a portable browser URL. Preserve every reviewed byte
-            # on the clipboard and explicitly ask the player to paste it into the draft.
+            # Show the instructions before the browser takes focus. As draft text they can
+            # be submitted in place of the report (#1156).
+            url = crash_report.issue_url(title, "")
+            if url is None:
+                self.message("The issue title is too long for a link. Shorten it and try again.")
+                return
+            answer = QMessageBox.question(
+                self, "Open GitHub issue",
+                "The report is too long for a link. Copy it to the clipboard and open a GitHub draft?\n\n"
+                "Paste the report into the issue description and review it before submitting.",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return
             QApplication.clipboard().setText(body)
-            url = crash_report.issue_url(title, "Paste the crash report copied by the launcher here.")
         if not browser.open_url(QUrl(url)):
-            self.message("Could not open your browser. Copy or save the report and open the project's "
-                         "Issues page on GitHub.")
+            action = "The report is on the clipboard." if copied else "Copy or save the report."
+            self.message(f"Could not open your browser. {action} Open the project's Issues page on GitHub.")
         elif copied:
-            self.message("The report is too long for a browser link. It has been copied: paste it "
-                         "into the GitHub issue description, then submit when ready.")
+            self.message("Report copied. Paste it into the GitHub issue description and review it before submitting.")
         else:
             self.message("GitHub opened with your report. Review it there and submit when ready.")

@@ -204,7 +204,7 @@ class TwinConverter(FakeConverter):
         return super().candidates() + [(1365, "NIS_Leaf_11", "an electric car without an engine row")]
 
     def twins(self):
-        return {1365: (51365, "NIS_5_Leaf_11", None)}
+        return {1365: (56365, "NIS_5_Leaf_11")}
 
 
 class RallyConverter(FakeConverter):
@@ -247,9 +247,39 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
     def test_a_traffic_cars_fm4_car_left_out_is_named(self):
         """#841: the import passed over FH1's traffic cars' FM4 cars in silence."""
         msg = fm4cars.build(self.cfg, self.disc1, None, converter=TwinConverter)
+        self.assertIn("Added 1 Forza Motorsport 4 car(s)", msg)
         self.assertIn("2 could not be converted", msg)
+        self.assertIn("NIS_Leaf_11: an electric car without an engine row", msg)
+        self.assertEqual(msg.count("NIS_Leaf_11"), 1)
         self.assertEqual(FakeConverter.runs, [[1119]])
         self.assertIn("NIS_Leaf_11: an electric car without an engine row", fm4cars.status(self.cfg)["skipped"])
+
+    def test_only_the_leaf_reports_its_missing_engine_and_keeps_the_previous_import(self):
+        """Use the converter's own candidate check and id table (#841, #925)."""
+        import sqlite3
+        self.build()
+        before = fm4cars.status(self.cfg)
+        fh1 = Path(self.cfg.game_files()) / "media/db/gamedb.slt"
+        fh1.parent.mkdir(parents=True)
+        fh1.touch()
+        db = sqlite3.connect(self.disc1 / "Media/db/gamedb.slt")
+        try:
+            db.executescript("""
+                CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, MediaName TEXT, MakeID INT);
+                INSERT INTO Data_Car VALUES (1365, 'NIS_Leaf_11', 1);
+                CREATE TABLE List_UpgradeMotor (Ordinal INT);
+                INSERT INTO List_UpgradeMotor VALUES (1365);
+                CREATE TABLE List_UpgradeEngine (Ordinal INT, EngineID INT);
+            """)
+        finally:
+            db.close()
+        model = self.disc1 / "Media/cars/NIS_Leaf_11.zip"
+        model.parent.mkdir()
+        model.write_bytes(zip_bytes({"nis_leaf_11.carbin": b"car"}))
+        with self.assertRaisesRegex(fm4cars.Fm4Error, "NIS_Leaf_11.*without an engine row"):
+            fm4cars.build(self.cfg, self.disc1)
+        self.assertEqual(fm4cars.status(self.cfg), before)
+        self.assertEqual(mod_folders(self.cfg), [fm4cars.MOD])
 
     def test_the_message_names_the_rally_parts(self):
         """#924: the player is told how many cars have rally parts; they come with or without FH1's
