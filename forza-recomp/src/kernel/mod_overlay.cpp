@@ -21,6 +21,7 @@
 // reads each one; a mod that cannot be read is skipped with the reason.
 
 #include "../platform/mod_archive.h"
+#include "../platform/mod_database.h"
 #include "content_manifest.h"
 #include "live.h"
 
@@ -288,6 +289,7 @@ namespace forza {
 namespace {
 
 std::atomic<bool> social_canvas_available{false};
+std::atomic<bool> adds_database_patch{false};
 
 bool ReadDirectory(rex::filesystem::HostPathEntry& archive, mods::ZipDirectory& directory,
                    std::string& error) {
@@ -425,6 +427,9 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
   }
 
   social_canvas_available.store(use_canvas);
+  adds_database_patch.store(std::any_of(files.begin(), files.end(), [](const auto& f) {
+    return f.file.name.rfind("db/patch/", 0) == 0;
+  }));
   // Loose files of the game with the same paths (opened by path, not through the archives).
   size_t loose = 0;
   for (size_t i = 0; i < files.size(); ++i) {
@@ -454,6 +459,8 @@ void InstallModsUnguarded(rex::filesystem::VirtualFileSystem* vfs, const fs::pat
 }  // namespace
 
 bool NativeSocialCanvasAvailable() { return social_canvas_available.load(); }
+
+bool ModsAddDatabasePatch() { return adds_database_patch.load(); }
 
 // Mods are optional: whatever goes wrong here (a filesystem error the checks above did not
 // catch, a name the platform cannot convert) skips them and the game starts as it is.
