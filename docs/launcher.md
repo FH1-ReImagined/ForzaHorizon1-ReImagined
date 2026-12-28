@@ -1732,8 +1732,9 @@ fixed depth and checks the rules after each step):
    nothing else. A new Output sets only the setting it stands for after the Save: FSR 3 output resolution with FSR 3,
    the DLSS output with DLSS, else Resolution preset (an Output of 720p is always Resolution preset's); the other
    output settings keep their values. The screen stores Output with the pair, so that the next start runs the new
-   mode at the output the Save applied: a Save that changed the pair takes its Output in too, also at the value it
-   had (Upscaling Off at Output 4K after FSR 3 at 4K makes the Resolution preset 4K; FSR 3 turned on at Output 1440p
+   mode at the output the Save applied: a pair taken in brings its Output in too, also at the value it had (a pair
+   that stays held, FSR 1 or DLSS on a card without it, brings none, so a launcher change of the Resolution preset
+   stays) (Upscaling Off at Output 4K after FSR 3 at 4K makes the Resolution preset 4K; FSR 3 turned on at Output 1440p
    makes FSR 3's output 1440p). A value the launcher wrote that is not the player's setting is kept in the record as
    written for that setting (`written_for`): Play's fallback (FSR Native AA at 720p is written as Game MSAA; at
    Default or a typed size no render row is written at all; a DLSS mode on a card known not to run it as Upscaling
@@ -1761,7 +1762,8 @@ fixed depth and checks the rules after each step):
    preset, the Graphics API), and a held pair goes only for a change of the launcher's own pair settings. A held pair
    the start applies again later (Use Vulkan after a Save of SMAA on Direct3D 12, Ultrawide gameplay turned off) is
    taken in, unless a launcher change of the render rows came after it; the save that takes it in shows it in its
-   rows and says so in the status line, and a look that takes it in (the launcher's start) leaves no row held. A value the start of the session on record set for itself only (Battery
+   rows and says so in the status line, and a look that takes it in (the launcher's start) leaves no row held; a
+   row the group no longer holds for (the pair still held for another reason) keeps no old note. A value the start of the session on record set for itself only (Battery
    saver's, VR's) is not the player's: the launcher's own value replaces it, the Upscaling and Anti-aliasing pair as
    one. The record of those values lasts until that session's game has ended and the file as it is then has been
    taken in, or until the next launcher start (which runs no game yet) has taken the file in; a Save made after
