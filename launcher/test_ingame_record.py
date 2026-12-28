@@ -786,8 +786,9 @@ class RoundThreeTests(RecordBase):
 
     def test_a_switch_to_a_copy_of_this_folders_file_writes_nothing_before_its_import(self):
         # A change here can't reach the file (locked); the player then switches to a data folder holding a copy of
-        # this file (same bytes and time, so the same stamp): nothing goes into that file before its import, and
-        # its rows are taken in as the game would start with them.
+        # this file (same bytes and time, so the same stamp): nothing goes into that file before its import. Its
+        # rows are the ones the launcher last saw (no Save made them), so the waiting change goes in at the import
+        # (#1249's sixth review: a move changes no setting the player did not change).
         import shutil
         self.game_save(frame_rate="60", world_car_detail="ultra")
         self.take_in()
@@ -802,9 +803,29 @@ class RoundThreeTests(RecordBase):
         self.cfg.save()
         self.assertEqual((other / ingame.FILENAME).read_bytes(), before)
         self.take_in(quiet=True)
-        self.assertEqual((other / ingame.FILENAME).read_bytes(), before)
-        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")   # this folder's file wins
+        self.assertEqual(self.cfg.settings["world_car_detail"], "low")   # the launcher's change stands
         self.file = other / ingame.FILENAME
+        self.assertEqual(self.rows(), {"frame_rate": "60"})   # (Low is no value of the screen: the row goes)
+        self.assert_agree()
+
+    def test_a_switch_to_a_folder_whose_file_holds_other_values_takes_them_in(self):
+        # Another data folder whose file holds a row otherwise than the launcher last saw it: what the game runs
+        # there, taken in (the file wins); the rows it holds as the launcher saw them keep the launcher's values.
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        other = self.root / "E"
+        other.mkdir()
+        (other / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {
+            "frame_rate": "60", "world_car_detail": "high"}}), encoding="utf-8")
+        self.cfg.settings["frame_rate"] = 90
+        with self.lock():
+            self.cfg.save()   # waits (locked)
+        self.cfg.advanced["data_root"] = str(other)
+        self.cfg.save()
+        self.take_in()
+        self.assertEqual((self.cfg.settings["world_car_detail"], self.cfg.settings["frame_rate"]), ("high", 90))
+        self.file = other / ingame.FILENAME
+        self.assertEqual(self.rows(), {"frame_rate": "90", "world_car_detail": "high"})
         self.assert_agree()
 
     def test_a_deleted_file_is_written_again_at_the_next_change(self):
@@ -1720,6 +1741,336 @@ class RoundSixTests(RecordBase):
         self.assertEqual(b.settings["frame_rate"], 120)
         self.assertEqual(b.d["graphics_rows"]["folder"], str(other))
         self.assertEqual(b.d["graphics_rows"]["stamp"], ingame._read_pending(other / ingame.FILENAME)[1])
+
+
+class RoundSevenTests(RecordBase):
+    """#1249's sixth review: a setting changes only when the player changed it, in the launcher or with a Save in
+    the game. A look takes in only the rows a Save changed; a value the launcher wrote that is not the player's
+    setting (Play's fallback, a row two settings make) never becomes one."""
+
+    def fsr3(self, on):
+        self.cfg.settings.update(present_effect="fsr3" if on else "bilinear", fsr3_mode="quality",
+                                 resolution="1080p", fsr3_output_resolution="4k")
+        self.take_in()        # the first look (no file yet)
+        self.cfg.save()       # the launcher's rows go in
+        self.assertEqual(self.rows()["output"], "4k" if on else "1080p")
+
+    def switch_to_a_copy(self):
+        import shutil
+        other = self.root / "moved"
+        other.mkdir()
+        self.addCleanup(lambda: shutil.rmtree(other, ignore_errors=True))
+        shutil.copy2(self.file, other / ingame.FILENAME)
+        self.cfg.advanced["data_root"] = str(other)   # Setup's data folder move: it saves, then looks
+        self.cfg.save()
+        self.file = other / ingame.FILENAME
+        self.take_in()
+
+    def test_a_save_of_msaa_scene_resolution_keeps_the_preset_with_fsr3_on(self):
+        self.fsr3(True)
+        self.game_save(resolution_scale="2")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["fsr3_output_resolution"]),
+                         ("1080p", "4k"))
+        self.assertEqual(self.cfg.settings["resolution_scale"], 2)
+        self.assertEqual(self.rows()["output"], "4k")
+        self.assert_agree()
+
+    def test_a_save_of_msaa_scene_resolution_keeps_the_fsr3_output_with_fsr3_off(self):
+        self.fsr3(False)
+        self.game_save(resolution_scale="2")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["fsr3_output_resolution"]),
+                         ("1080p", "4k"))
+        self.assertEqual(self.cfg.settings["resolution_scale"], 2)
+        self.assert_agree()
+
+    def test_a_save_of_output_sets_only_the_setting_output_stands_for(self):
+        for on, moved, kept in ((True, "fsr3_output_resolution", "resolution"),
+                                (False, "resolution", "fsr3_output_resolution")):
+            with self.subTest(fsr3=on):
+                self.fsr3(on)
+                before = self.cfg.settings[kept]
+                self.game_save(output="1440p")
+                self.take_in()
+                self.assertEqual(self.cfg.settings[moved], "1440p")
+                self.assertEqual(self.cfg.settings[kept], before)
+                self.assert_agree()
+
+    def test_fsr3_turned_off_in_the_game_with_output_as_it_was_keeps_the_preset(self):
+        # The screen stores Output with the pair: Output 4K is the one the launcher wrote (FSR 3's), so it changes no
+        # setting; with FSR 3 off it stands for the Resolution preset, which goes into the file.
+        self.fsr3(True)
+        self.game_save(upscaler="off", anti_aliasing="game", output="4k")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["resolution"],
+                          self.cfg.settings["fsr3_output_resolution"]), ("bilinear", "1080p", "4k"))
+        self.assertEqual(self.rows()["output"], "1080p")
+        self.assert_agree()
+
+    def test_a_save_of_output_at_720p_with_fsr3_on_sets_the_preset_only(self):
+        # FSR 3 reconstructs at 1080p and more: Output 720p is Resolution preset's in every mode (as before), and
+        # FSR 3's output keeps its value, which goes back into the file (what Play runs).
+        self.fsr3(True)
+        self.game_save(output="720p")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["fsr3_output_resolution"]),
+                         ("720p", "4k"))
+        self.assertEqual(self.rows()["output"], "4k")
+        self.assert_agree()
+
+    def test_a_data_folder_move_keeps_the_preset_and_the_fsr3_output(self):
+        for on in (True, False):
+            with self.subTest(fsr3=on):
+                if (self.root / "moved").exists():
+                    self.switch_back()
+                self.fsr3(on)
+                self.switch_to_a_copy()
+                self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["fsr3_output_resolution"]),
+                                 ("1080p", "4k"))
+                self.assert_agree()
+
+    def switch_back(self):
+        import shutil
+        self.file = self.root / ingame.FILENAME
+        self.cfg.advanced["data_root"] = str(self.root)
+        self.cfg.save()
+        self.take_in(quiet=True)
+        shutil.rmtree(self.root / "moved")
+
+    def native_aa_at_720p(self):
+        self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60, "resolution": "1440p",
+                                   "forza_antialiasing": "fsr3_native"})
+        self.take_in()
+        self.cfg.save()
+        self.assertEqual(self.rows()["anti_aliasing"], "fsr3_native")
+        self.cfg.settings["resolution"] = "720p"   # Play runs the game's own anti-aliasing there (#1180)
+        self.cfg.save()
+        self.assertEqual((self.rows()["output"], self.rows()["anti_aliasing"]), ("720p", "game"))
+
+    def back_to_1440p(self):
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        self.cfg.settings["resolution"] = "1440p"
+        self.cfg.save()
+        self.assertEqual((self.rows()["output"], self.rows()["anti_aliasing"]), ("1440p", "fsr3_native"))
+        self.assert_agree()
+
+    def test_play_s_fallback_for_fsr_native_aa_stays_a_fallback_after_a_save_of_another_row(self):
+        self.native_aa_at_720p()
+        self.game_save(resolution_scale="2")
+        self.take_in()
+        self.assertEqual(self.cfg.settings["resolution_scale"], 2)
+        self.assert_agree()
+        self.back_to_1440p()
+
+    def test_play_s_fallback_for_fsr_native_aa_stays_a_fallback_at_a_launcher_start(self):
+        self.native_aa_at_720p()
+        self.game_save(world_car_detail="ultra")
+        self.cfg = Config(self.cfg.path)   # the launcher's start looks at the file
+        self.take_in()
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")
+        self.back_to_1440p()
+
+    def test_play_s_fallback_for_fsr_native_aa_stays_a_fallback_at_a_save_s_look_at_once(self):
+        self.native_aa_at_720p()
+        self.game_save(resolution_scale="2")
+        self.cfg.settings["vsync"] = False
+        self.cfg.save()                    # finds the Save not looked at yet: looks at once, then writes
+        self.assertEqual(self.cfg.settings["resolution_scale"], 2)
+        self.assertEqual(self.rows()["vsync"], "false")
+        self.back_to_1440p()
+
+    def test_play_s_fallback_for_fsr_native_aa_stays_a_fallback_after_a_data_folder_move(self):
+        self.native_aa_at_720p()
+        self.switch_to_a_copy()
+        self.assert_agree()
+        self.back_to_1440p()
+
+    def test_play_s_fallback_for_fsr_native_aa_in_a_file_the_game_wrote_anew(self):
+        # The file deleted, then a Save writes its rows anew (it lacks rows the launcher wrote: every row in it is
+        # that Save's): its Anti-aliasing is the player's only when it is not the value the launcher wrote for that
+        # setting.
+        self.native_aa_at_720p()
+        self.cfg.settings["vsync"] = not self.cfg.settings["vsync"]
+        self.cfg.save()
+        self.cfg.d["check_updates"] = not self.cfg.d.get("check_updates")
+        self.cfg.save()   # a save of another page: no row changed, the record keeps what it knows
+        rows = self.rows()
+        self.assertIn("vsync", rows)
+        self.file.unlink()
+        self.game_save(**{**{k: rows[k] for k in ingame.RENDER if k in rows}, "resolution_scale": "2"})
+        self.take_in()
+        self.back_to_1440p()
+
+    def test_a_save_of_output_1440p_in_the_game_brings_fsr_native_aa_back(self):
+        # The screen stores the pair with Output: the fallback's Game MSAA comes back unchanged, so it is still the
+        # launcher's fallback, and at 1440p FSR Native AA runs again.
+        self.native_aa_at_720p()
+        self.game_save(output="1440p", upscaler="off", anti_aliasing="game")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["forza_antialiasing"]),
+                         ("1440p", "fsr3_native"))
+        self.assertEqual(self.rows()["anti_aliasing"], "fsr3_native")
+        self.assert_agree()
+
+    def test_a_separate_anti_aliasing_kept_under_fsr3_stays_after_a_save_of_another_row(self):
+        # FSR 3 includes its anti-aliasing: the file's pair is "integrated", the player's SMAA stays the setting
+        # (Play runs FSR 3 and leaves it out) until the player turns FSR 3 off.
+        self.cfg.settings.update(forza_antialiasing="smaa", resolution="1440p")
+        self.take_in()
+        self.cfg.save()
+        self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", fsr3_output_resolution="1440p")
+        self.cfg.settings["forza_antialiasing"] = "smaa"
+        self.cfg.save()
+        self.assertEqual((self.rows()["upscaler"], self.rows()["anti_aliasing"]), ("fsr3_quality", "integrated"))
+        self.assertEqual(self.cfg.d["graphics_rows"]["written_for"]["anti_aliasing"],
+                         ["integrated", {"forza_antialiasing": "smaa"}])
+        self.game_save(resolution_scale="2")
+        self.take_in()
+        self.switch_to_a_copy()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.cfg.settings["present_effect"] = "bilinear"
+        self.cfg.save()
+        self.assertEqual(self.rows()["anti_aliasing"], "smaa")
+
+    def test_dlss_on_a_card_without_it_stays_the_players_after_a_save_of_another_row(self):
+        # Play starts without DLSS on a card known not to run it (dlss.fallback): the file holds Upscaling Off,
+        # written for the player's DLSS Quality, which stays theirs.
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}), \
+                patch.object(ingame.dlss, "supported", return_value=False):
+            self.cfg.gpu["vendor"] = "nvidia"
+            self.cfg.settings.update(resolution="1440p", forza_antialiasing="smaa")
+            self.take_in()
+            self.cfg.settings["resolution_scale"] = 2
+            self.cfg.save()
+            self.cfg.settings.update(fh1_upscaler="quality", forza_antialiasing="game")   # (the card changed since)
+            self.cfg.save()
+            self.assertEqual((self.rows()["upscaler"], self.rows()["anti_aliasing"]), ("off", "game"))
+            self.game_save(resolution_scale="3")
+            self.take_in()
+            self.assertEqual((self.cfg.settings["fh1_upscaler"], self.cfg.settings["resolution_scale"]),
+                             ("quality", 3))
+            self.switch_to_a_copy()
+            self.assertEqual(self.cfg.settings["fh1_upscaler"], "quality")
+            self.game_save(upscaler="off", anti_aliasing="smaa", output="1440p")   # the player's own pick
+            self.take_in()
+            self.assertEqual((self.cfg.settings["fh1_upscaler"], self.cfg.settings["forza_antialiasing"]),
+                             ("off", "smaa"))
+
+    def test_a_record_of_an_earlier_version_knows_the_fallback(self):
+        # launcher.json of this change's earlier versions: no written_for; made from its record of the file. (A
+        # file the game wrote anew after it was deleted, so every row in it counts as that Save's.)
+        self.native_aa_at_720p()
+        self.cfg.settings["vsync"] = not self.cfg.settings["vsync"]
+        self.cfg.save()
+        data = json.loads(self.cfg.path.read_text(encoding="utf-8"))
+        data["graphics_rows"].pop("written_for")
+        self.cfg.path.write_text(json.dumps(data), encoding="utf-8")
+        self.cfg = Config(self.cfg.path)
+        rows = self.rows()
+        self.file.unlink()
+        self.game_save(**{**{k: rows[k] for k in ingame.RENDER if k in rows}, "resolution_scale": "2"})
+        self.take_in()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+        self.assertEqual(self.cfg.d["graphics_rows"]["written_for"].get("anti_aliasing"),
+                         ["game", {"forza_antialiasing": "fsr3_native"}])
+        self.back_to_1440p()
+
+    def test_a_launcher_json_of_0_5_0_takes_the_files_rows_in_once(self):
+        # No record (0.5.0 and before): what the launcher wrote is not known, so the file's rows are taken in as
+        # before, once; from then on the record knows.
+        self.native_aa_at_720p()
+        data = json.loads(self.cfg.path.read_text(encoding="utf-8"))
+        data.pop("graphics_rows")
+        data["last_graphics_import"] = ""
+        self.cfg.path.write_text(json.dumps(data), encoding="utf-8")
+        self.cfg = Config(self.cfg.path)   # its start looks at the file
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assertEqual(self.cfg.d["graphics_rows"].get("written_for"), {})
+        self.cfg.settings["forza_antialiasing"] = "fsr3_native"
+        self.cfg.save()
+        self.game_save(resolution_scale="2")
+        self.take_in()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "fsr3_native")
+
+    def test_a_move_to_a_folder_whose_file_lacks_a_row_keeps_a_waiting_change(self):
+        # The other folder's file lacks a row this one had: that says nothing of a Save there. Its Frame rate is the
+        # one the launcher last saw, so the launcher's waiting 90 goes in.
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        self.cfg.settings["frame_rate"] = 90
+        real = ingame._read_pending
+
+        def locked(path):
+            if Path(path) == self.file:
+                raise PermissionError(13, "locked")
+            return real(path)
+        with patch.object(ingame, "_read_pending", side_effect=locked):
+            self.cfg.save()   # waits
+        other = self.root / "F"
+        other.mkdir()
+        (other / ingame.FILENAME).write_text(json.dumps({"version": 1, "settings": {"frame_rate": "60"}}))
+        self.cfg.advanced["data_root"] = str(other)
+        self.cfg.save()
+        self.take_in()
+        self.assertEqual(self.cfg.settings["frame_rate"], 90)
+        self.file = other / ingame.FILENAME
+        self.assertEqual(self.rows(), {"frame_rate": "90"})
+        self.assert_agree()
+
+    def test_a_waiting_preset_goes_in_as_the_launcher_holds_it_after_a_save_of_the_pair(self):
+        # Resolution preset 1440p waits (the file locked); the game's Save turns FSR 3 on (the pair, with Output as it
+        # was). The waiting preset is not dropped, and Output goes in as the setting it stands for now: FSR 3's.
+        self.cfg.settings.update(present_effect="bilinear", fsr3_mode="quality", resolution="1080p",
+                                 fsr3_output_resolution="4k")
+        self.take_in()
+        self.cfg.save()
+        self.cfg.settings["resolution"] = "1440p"
+        real = config_mod._atomic_write
+
+        def locked(path, text, **kwargs):
+            if Path(path).name == ingame.FILENAME:
+                raise PermissionError(13, "locked")
+            return real(path, text, **kwargs)
+        with patch.object(config_mod, "_atomic_write", side_effect=locked):
+            self.cfg.save()
+        self.assertEqual(self.rows()["output"], "1080p")
+        self.game_save(upscaler="fsr3_quality", anti_aliasing="integrated", output="1080p")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["resolution"],
+                          self.cfg.settings["fsr3_output_resolution"]), ("fsr3", "1440p", "4k"))
+        self.assertEqual(self.rows()["output"], "4k")
+        self.assert_agree()
+
+    def test_a_save_of_output_keeps_a_render_scale_smaa_does_not_run_at(self):
+        # SMAA runs at the output's own scale only when a Save picks it; a Save of Output alone keeps Render scale
+        # 4 (Play leaves SMAA out there, and the file holds no pair).
+        self.cfg.settings.update(forza_antialiasing="smaa", resolution="1440p", resolution_scale=4)
+        self.take_in()
+        self.cfg.save()
+        self.game_save(output="1080p")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["resolution_scale"]), ("1080p", 4))
+        self.assert_agree()
+
+    def test_game_msaa_picked_in_the_game_after_another_method_is_the_players(self):
+        # The fallback's Game MSAA, then SMAA saved in the game (taken in), then Game MSAA saved there: the file
+        # moved on from the launcher's fallback, so the last Save is the player's pick.
+        self.native_aa_at_720p()
+        self.game_save(upscaler="off", anti_aliasing="smaa", output="720p")
+        self.take_in()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.game_save(upscaler="off", anti_aliasing="game", output="720p")
+        self.take_in()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
+        self.assert_agree()
+
+    def test_a_save_that_picks_another_anti_aliasing_is_the_players(self):
+        self.native_aa_at_720p()
+        self.game_save(upscaler="off", anti_aliasing="smaa", output="720p")
+        self.take_in()
+        self.assertEqual(self.cfg.settings["forza_antialiasing"], "smaa")
+        self.assert_agree()
 
 
 if __name__ == "__main__":

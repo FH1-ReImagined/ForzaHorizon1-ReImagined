@@ -178,8 +178,11 @@ def translate(document, current, pc=None):
 # The invariants (test_ingame_record: InvariantTests walks every writer, WalkTests every sequence of events):
 # 1. Nothing is written before an import has looked at this data folder's file as it is now (folder and stamp).
 # 2. A row is written only when the launcher's value of it changed since the record, and with that value.
-# 3. A Save's value either is what the game's start runs on this PC, and then the launcher takes it in (it is the
-#    newer change), or the start does not apply it here (DLSS without NVIDIA's runtime, a separate method on
+# 3. A look takes in only the rows a Save changed (the file holds another value than the launcher last wrote or took
+#    in there; the render group's other rows only decide whether the start runs the group), Output as the one setting
+#    it stands for after the Save, and never a value the launcher wrote for another setting of its own (written_for).
+#    A Save's changed value either is what the game's start runs on this PC, and then the launcher takes it in (it is
+#    the newer change), or the start does not apply it here (DLSS without NVIDIA's runtime, a separate method on
 #    Direct3D 12, ReGPU's FSR 1, a value the game refuses), and then it stays in the file, noted ("In game: ...").
 #    The launcher replaces a row of a Save only by a later change of its own that moves what that row holds (for
 #    the render rows also a change of what Play runs for them: Render scale 4 to 8, a Default or typed Resolution
@@ -193,6 +196,8 @@ def translate(document, current, pc=None):
 #    or it waits for the file with the status line saying so. A save that finds a Save not looked at yet looks at
 #    once (record_changes, on the window's thread only); what that look takes in, holds or says, the Settings page
 #    and the status line show (Config.save's on_graphics_taken_in).
+# 7. A setting changes only when the player changed it: in the launcher, or with a Save that changed a row it comes
+#    from (a fallback or a row two settings make never becomes the player's setting; a data folder move changes none).
 ROWS = ("output", "upscaler", "anti_aliasing", "resolution_scale", "frame_rate", "vsync", "anisotropic_override",
         "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
         "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *sorted(schema.CAMERA_FOV_KEYS))
@@ -246,18 +251,28 @@ def _pair(settings, dlss_ok=False):
     return None, None      # SMAA Play drops (Render scale 4 to 8, Default or a typed size), DLAA without DLSS
 
 
+def _output_key(settings, dlss_ok=False, value=None) -> str:
+    """The launcher setting the Output row stands for with `settings`: FSR 3 output resolution with FSR 3 on, DLSS's
+    Output resolution with DLSS or DLAA on (Windows, a card that runs it), else Resolution preset. An Output `value`
+    of 720p is Resolution preset's in every mode (FSR 3 and DLSS reconstruct at 1080p and more, _translate_one)."""
+    if value == "720p":
+        return "resolution"
+    upscaler, aa = _pair(settings, dlss_ok)
+    if upscaler is not None and upscaler.startswith("fsr3_"):
+        return "fsr3_output_resolution"
+    if upscaler in ("quality", "balanced", "dlss") or aa == "dlaa":
+        return "fh1_output_resolution"
+    return "resolution"
+
+
 def file_rows(settings, dlss_ok=False) -> dict:
     """Each file row's value for launcher `settings` (str), or None when the file can't hold the launcher's value
     (the row is then removed: Match display, a Default or typed Resolution preset, Render scale 4 to 8, ...).
     `dlss_ok`: the card runs DLSS (dlss.supported), so the rows say what Play runs."""
     rows = {}
     upscaler, aa = _pair(settings, dlss_ok)
-    if upscaler is not None and upscaler.startswith("fsr3_"):
-        output = settings.get("fsr3_output_resolution", "1440p")
-    elif upscaler in ("quality", "balanced", "dlss") or aa == "dlaa":
-        output = settings.get("fh1_output_resolution", "1440p")
-    else:
-        output = settings.get("resolution", "")
+    key = _output_key(settings, dlss_ok)
+    output = settings.get(key, "" if key == "resolution" else "1440p")
     rows["output"] = output if output in OUTPUTS else None
     rows["upscaler"], rows["anti_aliasing"] = upscaler, aa
     scale = settings.get("resolution_scale", 1)
@@ -462,7 +477,81 @@ def _record(cfg, file_rows_=None, stamp=UNKNOWN, held=None) -> dict:
     settings = cfg.settings
     return {"folder": _folder(cfg), "stamp": stamp, "file": file_rows_, "wanted": file_rows(settings, dlss_ok),
             "launcher": {k: settings.get(k) for k in (*LAUNCHER_ROWS, *RENDER_SOURCES)},
-            "pair": list(_pair(settings, dlss_ok)), "held": dict(held or {})}
+            "pair": list(_pair(settings, dlss_ok)), "held": dict(held or {}),
+            "written_for": _written_for_of(cfg.d.get("graphics_rows"))}
+
+
+# --- What the launcher wrote that is not the player's setting (#1249's sixth review) ---
+# A row the launcher writes holds what Play runs, and that is not always the player's setting taken back: Play's
+# fallback for a combination this PC or this output can't run (FSR Native AA at 720p runs the game's own
+# anti-aliasing; DLSS on a card without it runs without), or a pair that leaves the Anti-aliasing setting out (FSR 3
+# or DLSS on: "integrated"). The record keeps each such row as "written X for setting Y" (`written_for`: row ->
+# [X, {setting: Y}]); while the file still holds X there, that row is the launcher's own, not a Save of the player,
+# on every path that takes rows in (the look after a Save, at the launcher's start, at once in Config.save, after a
+# data folder move, a file written anew), so the setting stays Y. Only the pair can hold such a value: every other
+# row taken back gives the setting it came from (Output the one it stands for in the launcher's mode, _output_key;
+# a value the file can't hold removes the row instead), which written_for checks each time (UNITS: all of them).
+UNITS = (("upscaler", "anti_aliasing"), *((row,) for row in ROWS if row not in ("upscaler", "anti_aliasing")))
+
+
+def _taken_back(settings, unit, values, dlss_ok=False) -> dict:
+    """The launcher settings the file rows `unit` holding `values` set when taken in alone (Output: only the setting it
+    stands for in the mode `settings` run, _output_key); {} for values the launcher refuses."""
+    if unit == ("output",):
+        return {_output_key(settings, dlss_ok, values["output"]): values["output"]}
+    changes, rejected = translate_partial({"version": 1, "settings": dict(values)}, settings, None, dlss_ok=True)
+    return {} if rejected else changes
+
+
+def _written_for_values(settings, wanted, rows, old, dlss_ok=False) -> dict:
+    """`written_for` for the file's rows `rows` and the launcher's `settings` (`wanted`: their rows): each unit (the
+    pair as one) the file holds as the launcher's values give it, and whose value taken back would change a setting,
+    is kept as [value, {setting: the launcher's value}]; a unit the file holds otherwise keeps an older entry only
+    while the file still holds that entry's value."""
+    out = {}
+    old = old if isinstance(old, dict) else {}
+    for unit in UNITS:
+        values = {row: rows.get(row) for row in unit}
+        if not all(isinstance(v, str) for v in values.values()):
+            continue
+        if all(values[row] == wanted.get(row) for row in unit):
+            if any(settings.get(k) == PENDING for row in unit for k in _sources_of(row)):
+                continue
+            moved = {k: settings.get(k) for k, v in _taken_back(settings, unit, values, dlss_ok).items()
+                     if settings.get(k) != v}
+            if moved:
+                out.update({row: [values[row], moved] for row in unit})
+        elif all(isinstance(old.get(row), list) and len(old[row]) == 2 and old[row][0] == values[row] for row in unit):
+            out.update({row: old[row] for row in unit})
+    return out
+
+
+def written_for(cfg, rows, old=None) -> dict:
+    """`written_for` once the file holds `rows` (after a write, or a look that read it) with the launcher's values."""
+    dlss_ok = _dlss_ok(cfg)
+    return _written_for_values(cfg.settings, file_rows(cfg.settings, dlss_ok), rows or {}, old, dlss_ok)
+
+
+def _written_for_of(record) -> dict:
+    """A record's `written_for`. A record of this launcher from before it kept one (#1249's earlier versions): made
+    from the rows it says the file holds and the launcher's values then (a unit of the file that is the launcher's
+    own; a change still waiting for the file is left out). None of either (a launcher.json from 0.5.0 or before, a
+    new one): {}, so the next look takes the file's rows in as before, once."""
+    if not isinstance(record, dict):
+        return {}
+    kept = record.get("written_for")
+    if isinstance(kept, dict):
+        return kept
+    rows, wanted, launcher = record.get("file"), record.get("wanted"), record.get("launcher")
+    if not all(isinstance(x, dict) for x in (rows, wanted, launcher)):
+        return {}
+    held = record.get("held") or {}
+    return _written_for_values(launcher, wanted, {k: v for k, v in rows.items() if k not in held}, {})
+
+
+def _launchers_own(written, rows, unit) -> bool:
+    """The file still holds what the launcher wrote for `unit` (written_for): not a Save of the player."""
+    return all(isinstance(written.get(row), list) and written[row][0] == rows.get(row) for row in unit)
 
 
 def first_record(cfg) -> dict:
@@ -570,7 +659,9 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
         held = {k: v for k, v in (record.get("held") or {}).items() if k not in changed}
         cfg.d["graphics_rows"] = {**now, "stamp": stamp if stamp is not None else "written", "file": file_now,
                                   "held": held, **({"held_launcher": record["held_launcher"]} if
-                                                   set(held) & set(RENDER) and record.get("held_launcher") else {})}
+                                                   set(held) & set(RENDER) and record.get("held_launcher") else {}),
+                                  "written_for": written_for(cfg, {k: v for k, v in file_now.items() if k not in held},
+                                                             _written_for_of(record))}
     elif result == "refused":
         # A damaged or newer file holds none of the rows: whatever the game's next Save writes into it is news. The
         # change runs anyway: the start ignores such a file and runs forza.toml.
@@ -619,7 +710,7 @@ def _settle_held(cfg, record, replace=False) -> set:
     if not set(held) & set(RENDER) or not isinstance(rows, dict):
         return set()
     group = {k: rows[k] for k in RENDER if k in rows}
-    taken, still = _take_render(cfg, group)
+    taken, still, _own = _take_render(cfg, group, set(held) & set(RENDER))   # (the held rows are the Save's)
     if still.keys() & {"upscaler", "anti_aliasing"}:
         return set()   # still not what a start runs here
     since = record.get("held_launcher") or record.get("launcher", {})
@@ -821,30 +912,51 @@ def _render_reason(cfg, rows, trial) -> str:
     return ""
 
 
-def _take_render(cfg, group):
-    """The launcher settings that run what the file's render rows `group` ask for: (settings, held) with held
-    {row: why it stays in the file}. SMAA runs at the output's own scale whatever MSAA scene resolution says, so a
-    launcher Render scale Play doesn't run SMAA at (4 to 8) becomes that scale. Rows whose values don't run here
-    (_render_reason) are all held: the game's start keeps the launcher's values for the four then, too."""
+def _take_render(cfg, group, news=None, written=None):
+    """The launcher settings that run what the file's render rows `group` ask for: (settings, held, own) with held
+    {row: why it stays in the file}. The whole group decides whether the game's start runs it (rows whose values
+    don't run here, _render_reason, are all held: the start keeps the launcher's values for the four then, too), but
+    only the rows in `news` (the rows a Save changed; None: all of them) set launcher settings, and never a unit the
+    file still holds as the launcher wrote it for another setting (`written`, written_for: returned in `own`). Output
+    sets only the setting it stands for in the mode the take-in leaves (_output_key); the other output settings keep
+    their values. SMAA runs at the output's own scale whatever MSAA scene resolution says, so a launcher Render scale
+    Play doesn't run SMAA at (4 to 8) becomes that scale when a Save picks SMAA."""
     rows = {k: v for k, v in group.items() if k in RENDER}
     if not rows:
-        return {}, {}
+        return {}, {}, set()
+    news = set(rows) if news is None else set(news) & set(rows)
+    written = written or {}
+    pair = ("upscaler", "anti_aliasing")
+    own = set(pair) if all(row in rows for row in pair) and _launchers_own(written, rows, pair) else set()
+    news -= own
+    dlss_ok = _dlss_ok(cfg)
     changes, rejected = translate_partial({"version": 1, "settings": rows}, cfg.settings, None,
-                                          dlss_ok=_dlss_ok(cfg) or cfg.gpu_vendor() != gpu.NVIDIA)
+                                          dlss_ok=dlss_ok or cfg.gpu_vendor() != gpu.NVIDIA)
     held = {k: r for k, r in rejected if k in rows}
     if held.keys() & {"upscaler", "anti_aliasing"}:
         for k in ("upscaler", "anti_aliasing"):
             if k in rows:
                 held.setdefault(k, held.get("upscaler") or held.get("anti_aliasing"))
         changes = {k: v for k, v in changes.items() if k not in PAIR_SOURCES}
+    # What the start runs from the file's group (the whole group, Output in the mode its pair gives): its check.
     trial = {**cfg.settings, **changes}
-    if trial.get("forza_antialiasing") == "smaa" and trial.get("resolution_scale", 1) not in (1, 2, 3):
-        changes["resolution_scale"] = int(SCALE_OF.get(trial.get("resolution"), "1"))
-        trial = {**cfg.settings, **changes}
+    if "output" in rows and "output" not in held:
+        trial[_output_key(trial, dlss_ok, rows["output"])] = rows["output"]
+    # What the take-in sets: the settings of the rows the Save changed.
+    taken = {k: v for k, v in changes.items() if k in PAIR_SOURCES} if news & {"upscaler", "anti_aliasing"} else {}
+    if "resolution_scale" in news and "resolution_scale" in changes:
+        taken["resolution_scale"] = changes["resolution_scale"]
+    if "output" in news and "output" not in held:
+        taken[_output_key({**cfg.settings, **taken}, dlss_ok, rows["output"])] = rows["output"]
+    after = {**cfg.settings, **taken}
+    if after.get("forza_antialiasing") == "smaa" and after.get("resolution_scale", 1) not in (1, 2, 3) and \
+            "forza_antialiasing" in taken:
+        taken["resolution_scale"] = trial["resolution_scale"] = int(SCALE_OF.get(after.get("resolution"), "1"))
     reason = _render_reason(cfg, rows, trial) if not held.keys() & {"upscaler", "anti_aliasing"} else ""
     if reason:
-        return {}, {**{k: reason for k in rows}, **held}
-    return changes, held
+        return {}, {**{k: reason for k in rows}, **held}, set()
+    return {k: v for k, v in taken.items() if k not in ("resolution", "fsr3_output_resolution",
+                                                           "fh1_output_resolution") or v in OUTPUTS}, held, own
 
 
 def _row_valid(key, value) -> bool:
@@ -881,8 +993,16 @@ def import_pending(cfg, log=print, on_error=None):
 
     record = cfg.d.get("graphics_rows")
     switched = _valid_record(record) and record.get("folder") != _folder(cfg)
-    if not _valid_record(record) or switched:
-        record = first_record(cfg)   # another data folder: its file is what the game runs (the file wins)
+    if not _valid_record(record):
+        record = first_record(cfg)
+    elif switched:
+        # Another data folder (Setup's move, which copies the file, or a folder of its own): a row its file holds
+        # otherwise than the launcher last saw it is what the game runs there (the file wins); a row it holds as the
+        # launcher last saw it (a copy) is no Save, so the launcher's value stands, and a change of its own still
+        # waiting goes in (#1249's sixth review: a move changes no setting the player did not change). The marks of
+        # the other file's versions go; its held rows are looked at again.
+        record = {**{k: v for k, v in record.items() if k not in ("unseen", "observed", "look_failed")},
+                  "folder": _folder(cfg), "stamp": UNKNOWN, "moved": True}
     if switched:
         cfg.d["last_graphics_import"] = ""   # as the first start: what the other folder's file held says nothing here
     pending = cfg.data_home() / FILENAME
@@ -988,7 +1108,8 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     for row, value in (record.get("observed") or {}).items():
         if row in managed and managed[row] != value and new_file:
             news[row] = managed[row]   # changed since the launcher last saw the file (a write found it so)
-    if raw is not None and isinstance(known, dict) and any(k not in managed for k in known):
+    if raw is not None and isinstance(known, dict) and any(k not in managed for k in known) and \
+            not record.get("moved"):   # (another folder's file lacking a row says nothing of this one)
         # Rows the file held are gone: it was replaced (deleted or damaged, then a Save wrote it anew), so every row
         # in it is that Save's, newer than a change still waiting; but not newer than a change marked against this
         # very file (made after a look that could not read it: that Save was there already).
@@ -1009,18 +1130,20 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         news.pop(row, None)
     taken, held = {}, {}
 
-    # The render rows go together (the game's start takes them as one group): looked at again when any of them is
-    # news, or was held (what held it may be over).
+    # The render rows: the game's start takes them as one group, so the whole group decides whether it runs here
+    # (looked at again when any of them is news, or was held: what held it may be over); but only the rows the Save
+    # changed set launcher settings (#1249's sixth review: a Save of MSAA scene resolution alone changes no Output
+    # setting), and a unit the file holds as the launcher wrote it for another setting stays the launcher's (`own`).
     group = {k: managed[k] for k in RENDER if k in managed}
     if group and not older_launcher and (set(news) & set(RENDER) or set(was_held) & set(RENDER)):
-        group_news = group
-        if group_news:
-            changes, group_held = _take_render(cfg, group_news)
-            taken.update(changes)
-            held.update(group_held)
-            for k in RENDER:
-                if k in managed:
-                    news.setdefault(k, managed[k])
+        changes, group_held, own = _take_render(cfg, group, (set(news) | set(was_held)) & set(RENDER),
+                                                _written_for_of(record))
+        taken.update(changes)
+        held.update(group_held)
+        for k in group_held:
+            news.setdefault(k, managed[k])
+        for k in own:
+            news.pop(k, None)   # the launcher's own value: a change of the launcher waiting for that row goes in
     # The other rows: one the start applies is taken in; one it refuses stays, noted.
     if older_launcher:
         # What that launcher held then: a value the game refuses too (the rows it kept) stays, noted; a row it holds
@@ -1071,6 +1194,11 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     file_rows_now = dict(managed) if raw is not None else {}
     file_stamp = stamp
     now = _record(cfg)
+    # The launcher's render rows still to go in, as it holds them after the take-in (Output in the mode the Save's
+    # pair leaves).
+    for row in list(missed):
+        if row in RENDER and row not in held:
+            missed[row] = now["wanted"].get(row)
     held_now = {k: v for k, v in {**{k: v for k, v in was_held.items() if k not in news}, **held}.items()
                 if k in file_rows_now}
     # What the take-in changed in the launcher's own rows goes into the file as the launcher holds it (the pair's
@@ -1109,6 +1237,9 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     if behind:
         record_now["look_failed"] = _launcher_values(cfg)   # a change made next is newer than that Save
     held_now = {k: v for k, v in held_now.items() if k in file_rows_now}
+    if raw is not None or file_stamp != stamp:   # the file's rows are known: what of them the launcher wrote for what
+        record_now["written_for"] = written_for(cfg, {k: v for k, v in file_rows_now.items() if k not in held_now},
+                                                _written_for_of(record))
     if not new_file and not tried and not taken:
         if _valid_record(cfg.d.get("graphics_rows")):
             cfg.d["graphics_rows"].pop("look_failed", None)   # this look could read it: a change made next is not newer

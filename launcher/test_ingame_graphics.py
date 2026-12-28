@@ -73,14 +73,15 @@ class InGameGraphicsTests(unittest.TestCase):
                                                if k in values}
 
     def test_native_output_and_filtering_are_imported_and_persisted(self):
-        self.cfg.settings["present_effect"] = "fsr3"
+        self.cfg.settings.update(present_effect="fsr3", fsr3_output_resolution="1080p")
         self.request(output="1440p", upscaler="off", resolution_scale="2",
                      frame_rate="120", vsync="true", anisotropic_override="5",
                      forza_hud_edges="false")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         assert_file_agrees(self, self.cfg)
         saved = Config(self.cfg.path)
-        self.assertEqual(saved.settings["resolution"], "1440p")
+        self.assertEqual(saved.settings["resolution"], "1440p")   # FSR 3 off: a new Output is Resolution's
+        self.assertEqual(saved.settings["fsr3_output_resolution"], "1080p")
         self.assertEqual(saved.settings["resolution_scale"], 2)
         self.assertEqual(saved.settings["frame_rate"], 120)
         self.assertEqual(saved.settings["present_effect"], "bilinear")
@@ -243,18 +244,21 @@ class InGameGraphicsTests(unittest.TestCase):
 
     def test_upscaling_and_anti_aliasing_pair_as_the_game_writes_it(self):
         # The game stores Upscaling and Anti-aliasing together when either changed, with Output as the
-        # screen showed it (#1092): the launcher checks one against the other, and the output row sets
-        # the launcher's Resolution, FSR 3's output and DLSS's output all at once (at 1080p and up).
-        def outputs(expected):
+        # screen showed it (#1092): the launcher checks one against the other. The Output row sets only
+        # the setting it stands for after the Save (FSR 3 on: FSR 3's output; off: Resolution), and only
+        # when the Save changed it (#1249): the other outputs keep their values.
+        dlss_output = self.cfg.settings.get("fh1_output_resolution")
+
+        def outputs(resolution, fsr3_output):
             saved = Config(self.cfg.path).settings
-            self.assertEqual(saved["resolution"], expected)
-            self.assertEqual(saved["fsr3_output_resolution"], expected)
+            self.assertEqual(saved["resolution"], resolution)
+            self.assertEqual(saved["fsr3_output_resolution"], fsr3_output)
             if "fh1_output_resolution" in schema.BY_KEY:
-                self.assertEqual(saved["fh1_output_resolution"], expected)
+                self.assertEqual(saved["fh1_output_resolution"], dlss_output)
 
         # Battery saver started the game with FSR 3 turned into FSR 1, so the screen showed Upscaling
         # Off at the start's Resolution (1080p); the player picked SMAA. FSR 3 goes off in the
-        # launcher, and its output (1440p) becomes 1080p.
+        # launcher, Output stands for Resolution (1080p), and FSR 3's output (1440p) stays.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
                                  frame_rate=90, resolution="1080p", fsr3_output_resolution="1440p")
         # What Battery saver forced for that start, as the launcher keeps it (power.overrides).
@@ -269,7 +273,7 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(saved.settings["forza_antialiasing"], "smaa")
         self.assertEqual(saved.settings["present_effect"], "bilinear")
         self.assertEqual(saved.settings["frame_rate"], 90)
-        outputs("1080p")
+        outputs("1080p", "1440p")
         # The same at a start Resolution of 1280 x 720 (the default, as on a Steam Deck): the stored
         # Output sets only Resolution, and FSR 3's output stays.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
@@ -284,7 +288,7 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(saved.settings["fsr3_output_resolution"], "1440p")
         self.cfg.d["power"]["applied"] = None
         # FSR 3 Quality to Performance at an output of 1440p: Anti-aliasing "integrated" and Output go
-        # with it, so the launcher's Resolution becomes 1440p too, though only the FSR 3 mode changed.
+        # with it unchanged, so only the FSR 3 mode changes: Resolution stays 1080p.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game",
                                  resolution="1080p", fsr3_output_resolution="1440p")
         self.request(output="1440p", upscaler="fsr3_performance", anti_aliasing="integrated")
@@ -295,15 +299,15 @@ class InGameGraphicsTests(unittest.TestCase):
         self.assertEqual(saved.settings["present_effect"], "fsr3")
         self.assertEqual(saved.settings["forza_antialiasing"], "game")
         self.assertEqual(saved.settings["frame_rate"], 90)
-        outputs("1440p")
+        outputs("1080p", "1440p")
         # Only Anti-aliasing changed (Game MSAA to SMAA, Upscaling Off at 1080p): the unused FSR 3 and
-        # DLSS outputs are set to 1080p as well.
+        # DLSS outputs keep their values.
         self.cfg.settings.update(present_effect="bilinear", forza_antialiasing="game", resolution="1080p",
                                  fsr3_output_resolution="4k")
         self.request(output="1080p", upscaler="off", anti_aliasing="smaa")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(Config(self.cfg.path).settings["forza_antialiasing"], "smaa")
-        outputs("1080p")
+        outputs("1080p", "4k")
         # An earlier build's lone anti_aliasing row against the launcher's FSR 3 stays refused; the
         # rows the game now writes over it are taken in.
         self.cfg.settings.update(present_effect="fsr3", fsr3_mode="quality", forza_antialiasing="game")
@@ -313,7 +317,7 @@ class InGameGraphicsTests(unittest.TestCase):
         self.request(anti_aliasing="integrated", output="1440p", upscaler="fsr3_balanced")
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual(Config(self.cfg.path).settings["fsr3_mode"], "balanced")
-        outputs("1440p")
+        outputs("1080p", "1440p")   # (a new Output with FSR 3 on: FSR 3's output)
         assert_file_agrees(self, self.cfg)
 
     def test_a_kept_upscaler_stored_again_imports(self):

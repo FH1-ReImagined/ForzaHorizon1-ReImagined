@@ -81,7 +81,9 @@ def _default():
         # Saved with the imported settings so a locked file cannot replay them on restart.
         "last_graphics_import": "",
         # The in-game graphics file's rows as the launcher last wrote or took them in (ingame.file_rows; None until
-        # the first save): a launcher change of one goes into the file (ingame.record_changes, #1092).
+        # the first save): a launcher change of one goes into the file (ingame.record_changes, #1092). Its
+        # `written_for` keeps the rows the launcher wrote with a value that is not the player's setting (Play's
+        # fallback, a pair with its own anti-aliasing), so a look never takes one in as a Save.
         "graphics_rows": None,
         # Play in VR (vr.py): the first-time checklist was answered with "Don't show again"; applied: the
         # in-game Graphics rows the last start set for VR only (vr.forced_rows), None: a flat start.
