@@ -1004,9 +1004,11 @@ def import_pending(cfg, log=print, on_error=None):
         # otherwise than the launcher last saw it is what the game runs there (the file wins), and so is every row of
         # a file that lacks a row the launcher saw (another file, or one written anew); a row it holds as the
         # launcher last saw it (a copy) is no Save, so the launcher's value stands, and a change of its own still
-        # waiting goes in (#1249's sixth review: a move changes no setting the player did not change). The marks of
-        # the other file's versions go; its held rows are looked at again.
-        record = {**{k: v for k, v in record.items() if k not in ("unseen", "observed", "look_failed")},
+        # waiting goes in (#1249's sixth review: a move changes no setting the player did not change). What the
+        # launcher saw of that file since its last look (a write's read-back, the marks of a waiting change) still
+        # tells a Save made since; a look that could not read it says nothing of this one. Its held rows are looked
+        # at again.
+        record = {**{k: v for k, v in record.items() if k != "look_failed"},
                   "folder": _folder(cfg), "stamp": UNKNOWN, "moved_from": record.get("stamp")}
     if switched:
         cfg.d["last_graphics_import"] = ""   # as the first start: what the other folder's file held says nothing here

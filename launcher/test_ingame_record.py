@@ -2018,6 +2018,34 @@ class RoundSevenTests(RecordBase):
         self.assertEqual(self.rows(), {"frame_rate": "60"})
         self.assert_agree()
 
+    def test_a_move_keeps_what_a_refused_write_read_back(self):
+        # Car detail Console in the launcher; its replace is refused while the game Saves High (the launcher reads
+        # the file back); the game then Saves Ultra; Setup's move copies that file. Ultra is a Save made after the
+        # launcher's change (the file moved on from what it read back): the player's.
+        import shutil
+        self.game_save(frame_rate="60", world_car_detail="ultra")
+        self.take_in()
+        self.cfg.settings["world_car_detail"] = "console"
+        real = config_mod._atomic_write
+
+        def refused(path, text, **kwargs):
+            if Path(path).name == ingame.FILENAME:
+                self.game_save(world_car_detail="high")
+                raise PermissionError(13, "in use by the game")
+            return real(path, text, **kwargs)
+        with patch.object(config_mod, "_atomic_write", side_effect=refused):
+            self.cfg.save()
+        self.game_save(world_car_detail="ultra")
+        other = self.root / "H"
+        other.mkdir()
+        shutil.copy2(self.file, other / ingame.FILENAME)
+        self.cfg.advanced["data_root"] = str(other)
+        self.cfg.save()
+        self.take_in()
+        self.assertEqual(self.cfg.settings["world_car_detail"], "ultra")
+        self.file = other / ingame.FILENAME
+        self.assert_agree()
+
     def test_a_move_says_when_a_waiting_change_goes_over_saves_made_since(self):
         # 90 waits (locked); the game Saves 120, then 60 (away and back); Setup's move copies that file (same bytes
         # and time): the copy is not the file the launcher last saw, so writing 90 there is said.

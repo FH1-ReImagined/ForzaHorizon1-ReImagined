@@ -297,11 +297,17 @@ class World:
         current = {**old, **rows}
         self.write_file(json.dumps({"version": 1, "settings": current}).encode())
         wrote = self.wrote
+        # The launcher will see this file as written anew when it lacks a row the launcher last saw (a Save into a
+        # damaged or deleted file): then every row of it is that Save's.
+        anew = self.known is not None and any(row not in current for row in self.known)
+
+        def unchanged(row):   # the launcher will see no change of this row (as it last saw the file)
+            return not anew and self.known is not None and self.known.get(row) == current.get(row)
         for row, value in rows.items():
             if old.get(row) == value:
                 continue   # the screen stored it again with the pair: the file's row did not change
             for key, setting in self.saved_settings(row, value, rows).items():
-                if row in wrote and wrote[row][0] == value == (self.known or {}).get(row) and \
+                if row in wrote and wrote[row][0] == value and unchanged(row) and \
                         wrote[row][1].get(key) != setting:
                     # back to the value the launcher wrote there for another setting of its own (Play's fallback,
                     # ...) since its last look: no change to the launcher, the setting stays as it is
@@ -321,7 +327,7 @@ class World:
                 "resolution_scale" not in current:
             # SMAA runs at the output's own scale: the Save's new Output, else the launcher's Resolution preset (an
             # Output the Save left as it was changes no setting)
-            output = rows.get("output") if rows.get("output") not in (None, old.get("output")) else \
+            output = rows.get("output") if rows.get("output") is not None and not unchanged("output") else \
                 self.cfg.settings.get("resolution")
             self.ledger["resolution_scale"] = ("G", int(ingame.SCALE_OF.get(output, "1")), "anti_aliasing")
 
