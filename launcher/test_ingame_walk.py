@@ -376,6 +376,8 @@ class World:
             fsr3 = upscaler.startswith("fsr3_") if upscaler else self.cfg.settings.get("present_effect") == "fsr3"
             return {"fsr3_output_resolution" if fsr3 and value != "720p" else "resolution": value}
         if row == "upscaler":
+            if value.startswith("fsr1_"):
+                return {}   # ReGPU's FSR 1: a start on Vulkan does not apply it, the launcher holds it
             if value.startswith("fsr3_"):
                 return {"present_effect": "fsr3"}
             return {"present_effect": "bilinear"} if self.cfg.settings.get("present_effect") == "fsr3" else {}
@@ -578,6 +580,12 @@ class Walk:
                 w.game_save({"upscaler": "off", "anti_aliasing": aa, **({"output": output} if output else {})})
             return run
 
+        def save_fsr1():
+            # a ReGPU session's Save of FSR 1 (the pair with Output): no start on Vulkan applies it, so it is held
+            output = w.screen_pair()
+            w.game_save({"upscaler": "fsr1_quality", "anti_aliasing": "integrated",
+                         **({"output": output} if output else {})})
+
         def save_car():
             value = "high" if w.rows().get("world_car_detail") == "ultra" else "ultra"
             w.game_save({"world_car_detail": value})
@@ -617,7 +625,7 @@ class Walk:
             "g-scale": save({"resolution_scale": "2"}), "g-output": save({"output": "1080p"}),
             "native": toggle("forza_antialiasing", "game", "fsr3_native"),
             "fsr3": toggle("present_effect", "bilinear", "fsr3"),
-            "g-smaa": save_pair("smaa"), "g-game": save_pair("game"),
+            "g-smaa": save_pair("smaa"), "g-game": save_pair("game"), "g-fsr1": save_fsr1,
             "lock": lock, "i-write": arm("write"), "i-replace": arm("replace"), "i-read": arm("read"),
             "i-between": arm("between"), "damage": damage, "delete": delete,
         }
@@ -853,7 +861,7 @@ class WalkTests(unittest.TestCase):
     CI_DEPTH = 3
     # The events walked in CI at CI_DEPTH (every event at depth 2); FORZA_WALK_EVENTS=all walks every event deeper.
     CI_EVENTS = ("car", "fr90", "scale", "default", "smaa", "backend", "play", "exit", "switch-copy", "restart",
-                 "update", "g-car", "g-fr60", "g-scale", "g-smaa", "lock", "i-write", "i-replace", "i-read",
+                 "update", "g-car", "g-fr60", "g-scale", "g-smaa", "g-fsr1", "lock", "i-write", "i-replace", "i-read",
                  "i-between", "damage", "delete")
     CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away", "FSR 3 on",
                  "fallback")
