@@ -732,6 +732,11 @@ class Walk:
             return
         exe = w.run(False)
         render_held = bool(set(held) & set(ingame.RENDER))
+        # Play starts FSR 3 on Vulkan when the Graphics API is Direct3D 12 (fsr3.configure's --gpu_backend=vulkan); the
+        # exe alone starts the API forza.toml names, and its start ignores that group there (it needs Vulkan): a
+        # known difference (docs/launcher.md), so the exe is held to forza.toml's render values then.
+        api_switched = "--gpu_backend=vulkan" in plan.argv and \
+            flatten(parse_toml(render_toml(w.cfg))).get("gpu_backend", "vulkan") != "vulkan"
         alone = start_run(render_toml(w.cfg), [], {k: v for k, v in rows.items() if k not in ingame.RENDER})
         for key in RUN_KEYS:
             row = "render" if key in RENDER_RUN else key
@@ -740,7 +745,7 @@ class Walk:
             want = intended.get(key, default)
             if not same_run(play.get(key, default), want, key) and not waiting:
                 self.problem(f"5: Play runs {key}={play.get(key, default)!r}, the launcher shows {want!r}")
-            exe_want = alone.get(key, default) if (row == "render" and render_held) else want
+            exe_want = alone.get(key, default) if (row == "render" and (render_held or api_switched)) else want
             if not same_run(exe.get(key, default), exe_want, key) and not waiting:
                 self.problem(f"5: the exe runs {key}={exe.get(key, default)!r}, the launcher shows {exe_want!r}")
         for key, reason in held.items():

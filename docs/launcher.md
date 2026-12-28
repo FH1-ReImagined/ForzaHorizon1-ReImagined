@@ -1850,7 +1850,9 @@ Known windows, which the rules can't close without a lock both programs take:
   keeps it.
 A game started without the launcher reads the file itself (Title Update 4, not macOS) over `forza.toml`, and the
 command line still wins ([graphics-menu.md](graphics-menu.md)); with every launcher change in the file, it starts as
-Play would.
+Play would. One difference: with Direct3D 12 as the Graphics API and AMD FSR 3 on, Play starts that game on Vulkan
+(FSR 3 needs it, Windows), which a start without the launcher can't do: it starts Direct3D 12, as `forza.toml` says,
+and its start ignores the FSR 3 rows there, so it runs without FSR 3.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
