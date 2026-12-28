@@ -1671,10 +1671,9 @@ it never applies there. An in-game Graphics Save stores only the rows the player
 [graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
 with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
 first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
-the stored Upscaling Off turns FSR 3 off in the launcher, and at a start Resolution of 1080p and up the stored Output
-sets FSR 3's output to it. At 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default)
-the stored Output sets only Resolution, to 720p, and FSR 3's output stays; an output the screen cannot store (a WxH
-Resolution) is not stored at all. A Save of 0.5.0 and earlier holds every row, so the values battery saver forced at the last start (kept in
+the stored Upscaling Off turns FSR 3 off in the launcher, and the stored Output (the start's Resolution) becomes the
+Resolution preset, 720p at 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default);
+FSR 3's output keeps its value. An output the screen cannot store (a WxH Resolution) is not stored at all. A Save of 0.5.0 and earlier holds every row, so the values battery saver forced at the last start (kept in
 `launcher.json` under `power`) are still not taken from it as the player's choice. Upscaling and Anti-aliasing go
 in together, though: when a Save changed them from what the start ran, all of their values go in, battery saver's
 included, so FSR 3 turned on in the game brings the game's own anti-aliasing, which battery saver had set too, and
@@ -1728,28 +1727,33 @@ fixed depth and checks the rules after each step):
    to defaults writes every row: it is the newest change of each.
 3. A look takes in only the rows a Save changed: a row whose value in the file differs from what the launcher last
    wrote there or took in (a launcher.json of 0.5.0 or before has no record of that, so its first look takes every
-   row in, once). The other rows of the render group (Output, Upscaling, MSAA scene resolution, Anti-aliasing) only
+   row of a file that launcher hadn't taken in yet, once; one it took in already keeps the launcher's values). The other rows of the render group (Output, Upscaling, MSAA scene resolution, Anti-aliasing) only
    decide whether the game's start runs the group: a Save of MSAA scene resolution alone sets Render scale and
    nothing else. A new Output sets only the setting it stands for after the Save: FSR 3 output resolution with FSR 3,
    the DLSS output with DLSS, else Resolution preset (an Output of 720p is always Resolution preset's); the other
-   output settings keep their values. The screen stores Output with the pair, so a Save that turns FSR 3 off in the
-   game with Output left as it was keeps the Resolution preset, and the file's Output follows it (the next start runs
-   that preset). A value the launcher wrote that is not the player's setting is kept in the record as written for
-   that setting (`written_for`): Play's fallback (FSR Native AA at Default, 720p or a typed size is written as Game
-   MSAA; a DLSS mode on a card known not to run it as Upscaling Off) and the pair FSR 3 or DLSS write with their own
+   output settings keep their values. The screen stores Output with the pair, so that the next start runs the new
+   mode at the output the Save applied: a Save that changed the pair takes its Output in too, also at the value it
+   had (Upscaling Off at Output 4K after FSR 3 at 4K makes the Resolution preset 4K; FSR 3 turned on at Output 1440p
+   makes FSR 3's output 1440p). A value the launcher wrote that is not the player's setting is kept in the record as
+   written for that setting (`written_for`): Play's fallback (FSR Native AA at 720p is written as Game MSAA; at
+   Default or a typed size no render row is written at all; a DLSS mode on a card known not to run it as Upscaling
+   Off) and the pair FSR 3 or DLSS write with their own
    anti-aliasing while the Anti-aliasing setting holds another method. While the file still holds that value, the
    row is the launcher's on every path that takes rows in (the look after a Save, at the launcher's start, at once
    in a save, after a data folder move, a file the game wrote anew), so the setting stays: back at 1440p, FSR Native
    AA runs again. That holds while the launcher still writes that value for the setting: once it doesn't (1440p
    again, FSR Native AA runs), a file holding the old value counts as a Save when that row changed, else the
    launcher's value goes in. Every other row taken back gives the setting it came from; the record checks that at
-   each write.
+   each change of the launcher, also one that writes nothing (FSR Native AA picked at 720p while the file holds Game
+   MSAA already), so the order the settings were set in does not matter.
    A record of an earlier version of this change (no `written_for`) makes it from its record of the file.
    A Save's changed value is either what the game's start runs on this PC, and then the launcher takes it in (it is
    the newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
    its row says "In game: ..." with the reason: ReGPU's FSR 1, a DLSS mode or DLAA on a PC without an RTX card on
    Windows (on one with it, Play sets NVIDIA's runtime up and runs the Save's DLSS), SMAA, FSR Native AA or DLAA on Direct3D 12 or with Ultrawide
-   gameplay, FSR 3 or DLSS at an Output of 1280 x 720, a value the game does not offer. A Save of SMAA while the
+   gameplay, a value the game does not offer. (FSR 3 or DLSS at an Output of 1280 x 720: the screen refuses that
+   rebuild, so a Save never stores it; in a file written by hand, Output 720p sets the Resolution preset and the
+   launcher's FSR 3 or DLSS output goes back into the file, which is what the game's start runs too.) A Save of SMAA while the
    launcher's Render scale is 4 to 8 is taken in with the Render scale SMAA runs at (the output's: the game's start
    runs SMAA there whatever MSAA scene resolution says). A number saved under Match display is taken in as that
    number. The launcher replaces a row of a Save only by a later change of its own that moves what that row holds;
@@ -1757,7 +1761,7 @@ fixed depth and checks the rules after each step):
    preset, the Graphics API), and a held pair goes only for a change of the launcher's own pair settings. A held pair
    the start applies again later (Use Vulkan after a Save of SMAA on Direct3D 12, Ultrawide gameplay turned off) is
    taken in, unless a launcher change of the render rows came after it; the save that takes it in shows it in its
-   rows and says so in the status line. A value the start of the session on record set for itself only (Battery
+   rows and says so in the status line, and a look that takes it in (the launcher's start) leaves no row held. A value the start of the session on record set for itself only (Battery
    saver's, VR's) is not the player's: the launcher's own value replaces it, the Upscaling and Anti-aliasing pair as
    one. The record of those values lasts until that session's game has ended and the file as it is then has been
    taken in, or until the next launcher start (which runs no game yet) has taken the file in; a Save made after
@@ -1796,7 +1800,8 @@ fixed depth and checks the rules after each step):
    the window's thread.
 7. A setting changes only when the player changed it: in the launcher, or with a Save in the game that changed a
    row it comes from (rule 3). A fallback or a row two settings make, written by the launcher, never becomes the
-   player's setting, and a move to a copy of the file (Setup's data folder move) changes no setting.
+   player's setting, and a move to a copy of the file as the launcher last saw it (Setup's data folder move) changes
+   no setting.
 
 On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
 (the DLSS rows where the game's screen offers DLSS: Windows, an RTX card, NVIDIA's runtime, and Vulkan as the start
@@ -1817,7 +1822,9 @@ folder is chosen, it looks at that folder's file before it writes anything there
 otherwise than the launcher last saw them (what the game runs there), and every row of a file that lacks a row the
 launcher saw (another file, or one written anew); a row a copy holds as the launcher last saw it (Setup's move makes
 one) is no Save, so the launcher's value stands and a change of its own still waiting goes in (said in the status
-line when the copy is of a file that moved since the launcher's last look). A folder without a file gets one only at the first launcher change there, or for a pair only Play's flags carry.
+line when the copy is of a file that moved since the launcher's last look: other bytes, or a write time 2 seconds or
+more from the one the launcher saw, as exFAT and FAT32 keep times to 2 seconds). A folder without a file gets one only at the first launcher change there, for a change of the launcher's still
+waiting when it moved there, or for a pair only Play's flags carry.
 
 Known windows, which the rules can't close without a lock both programs take:
 - The game's Save merges its rows into the file as it read it just before; if the launcher writes in between, the
