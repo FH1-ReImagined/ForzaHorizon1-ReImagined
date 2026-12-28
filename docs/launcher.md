@@ -1796,7 +1796,7 @@ fixed depth and checks the rules after each step):
    the window's thread.
 7. A setting changes only when the player changed it: in the launcher, or with a Save in the game that changed a
    row it comes from (rule 3). A fallback or a row two settings make, written by the launcher, never becomes the
-   player's setting, and a data folder move changes no setting by itself.
+   player's setting, and a move to a copy of the file (Setup's data folder move) changes no setting.
 
 On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
 (the DLSS rows where the game's screen offers DLSS: Windows, an RTX card, NVIDIA's runtime, and Vulkan as the start

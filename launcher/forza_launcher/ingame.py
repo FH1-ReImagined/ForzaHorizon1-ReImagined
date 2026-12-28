@@ -197,7 +197,7 @@ def translate(document, current, pc=None):
 #    once (record_changes, on the window's thread only); what that look takes in, holds or says, the Settings page
 #    and the status line show (Config.save's on_graphics_taken_in).
 # 7. A setting changes only when the player changed it: in the launcher, or with a Save that changed a row it comes
-#    from (a fallback or a row two settings make never becomes the player's setting; a data folder move changes none).
+#    from (a fallback or a row two settings make never becomes the player's setting; a move to a copy changes none).
 ROWS = ("output", "upscaler", "anti_aliasing", "resolution_scale", "frame_rate", "vsync", "anisotropic_override",
         "forza_hud_edges", "forza_performance_overlay", "world_shadow_filter", "world_ambient_occlusion",
         "world_car_detail", "world_lighting", "motion_blur", "forza_minimap_camera", *sorted(schema.CAMERA_FOV_KEYS))

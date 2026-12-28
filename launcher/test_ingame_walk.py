@@ -15,7 +15,7 @@ same are walked once), and after each step the invariants of ingame.py are check
 7. no setting changes unless the player changed it: a look at the file changes a launcher setting only when a row
    that setting comes from holds another value than when the launcher last looked at it or wrote it (a Save of
    one row changes no other setting; a fallback or a row two settings make, written by the launcher, never
-   becomes the player's setting, also after a data folder move).
+   becomes the player's setting, also after a move to a copy of the file).
 
 The start model (graphics_menu_save.h on main): the file's rows replace forza.toml's values, a value on the command
 line wins, and Output, Upscaling, MSAA scene resolution and Anti-aliasing go through game_start_render unless the
