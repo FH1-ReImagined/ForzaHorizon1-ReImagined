@@ -12,8 +12,9 @@
 //     (sub_826FF9F8): draws the paint job again (sub_82D5D8E0) and has the update apply it to the
 //     car again when it is drawn (+2805), before the game's update runs.
 // Nothing else changes: no other paint job mode, and no paint job whose colour stays the one it was
-// drawn with (every car outside the Paint Shop, and one-colour paints there, which leave the
-// manufacturer colour as it is).
+// drawn with (every car outside the Paint Shop, and Normal Colors there, which leave the
+// manufacturer colour as it is). Every manufacturer colour picked in the Paint Shop, also a
+// one-colour one (the Aventador's), changes that colour and so draws the paint job again once.
 // tu_address_map: TU4 addresses
 
 #include "../platform/guest_addr.h"
@@ -85,10 +86,12 @@ extern "C" REX_FUNC(sub_8270A560) {
                      Read32(base, car + pst::kCarPresentation) != 0;
   const uint32_t livery = shown ? Read32(base, car + pst::kCarLivery) : 0;
   const uint32_t job = livery + pst::kJobInLivery;
-  if (GuestPointer(livery) && Read32(base, job + pst::kJobMode) == pst::kModePaintShop) {
+  const uint32_t mode = GuestPointer(livery) ? Read32(base, job + pst::kJobMode) : 0;
+  const uint32_t step = GuestPointer(livery) ? Read32(base, job + pst::kJobStep) : 0;
+  if (pst::Watched(mode, step)) {
     const uint8_t colour = Read8(base, job + pst::kJobColour);
     const int drawn = Find(job).drawn;
-    if (pst::NeedsRedraw(pst::kModePaintShop, Read32(base, job + pst::kJobStep), drawn, colour)) {
+    if (pst::NeedsRedraw(mode, step, drawn, colour)) {
       Keep(job, pst::AfterRedrawAsked(colour));
       if (g_logged.fetch_add(1) < 8) {
         REXLOG_INFO("Paint Shop: the paint job is drawn again for manufacturer colour {} (its "

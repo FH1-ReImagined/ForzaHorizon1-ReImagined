@@ -80,8 +80,12 @@ int main() {
   // Still being drawn: checked again when it is done.
   Check(!pst::NeedsRedraw(kShop, 11, 1, 4), "a paint job being drawn");
   Check(!pst::NeedsRedraw(kShop, 2, pst::kNoColour, 4), "a paint job asked for again");
-  // Paint jobs outside the Paint Shop (driving 6 and 8, photo mode 7, none) are never touched.
+  // The gate the hook checks first: only the Paint Shop's drawn paint job is looked at. Paint jobs
+  // outside the Paint Shop (driving 6 and 8, photo mode 7, none) are never touched.
+  Check(pst::Watched(kShop, kDrawn), "the Paint Shop's drawn paint job is looked at");
+  Check(!pst::Watched(kShop, 11), "one being drawn is not");
   for (uint32_t mode : {0u, 6u, 7u, 8u, 0xFFFFFFFFu}) {
+    Check(!pst::Watched(mode, kDrawn), "a paint job outside the Paint Shop is not looked at");
     Check(!pst::NeedsRedraw(mode, kDrawn, 1, 4), "a paint job outside the Paint Shop");
   }
   std::puts("paint_shop_two_tone: all checks passed");
