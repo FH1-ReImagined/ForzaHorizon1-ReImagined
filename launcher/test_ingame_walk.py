@@ -11,7 +11,11 @@ same are walked once), and after each step the invariants of ingame.py are check
    line says so;
 6. no change is dropped without a word: the latest change of each setting (a launcher change, a Save) is what
    the launcher shows, or the Save's row is held with its note, or the launcher's change still waits with the
-   warning showing.
+   warning showing;
+7. no setting changes unless the player changed it: a look at the file changes a launcher setting only when a row
+   that setting comes from holds another value than when the launcher last looked at it or wrote it (a Save of
+   one row changes no other setting; a fallback or a row two settings make, written by the launcher, never
+   becomes the player's setting, also after a data folder move).
 
 The start model (graphics_menu_save.h on main): the file's rows replace forza.toml's values, a value on the command
 line wins, and Output, Upscaling, MSAA scene resolution and Anti-aliasing go through game_start_render unless the
@@ -68,15 +72,24 @@ DEFAULT_RUN = {"resolution": "", "resolution_scale": "1", "fh1_upscaler": "off",
                "fh1_output_width": "2560", "fh1_output_height": "1440", "fh1_native_scene_scale": "1",
                "swap_post_effect": "none", "fh1_scene_720p_native_hud": "false"}
 # The launcher settings the ledger follows (what the launcher shows for the walk's rows).
-RENDER_KEYS = ("resolution", "resolution_scale", "forza_antialiasing")
+RENDER_KEYS = ("resolution", "resolution_scale", "forza_antialiasing", "present_effect", "fsr3_output_resolution")
 TRACKED = ("world_car_detail", "frame_rate", "world_shadow_filter", "resolution", "resolution_scale",
-           "forza_antialiasing", *(("gpu_backend",) if "gpu_backend" in schema.BY_KEY else ()))
+           "forza_antialiasing", "present_effect", "fsr3_output_resolution",
+           *(("gpu_backend",) if "gpu_backend" in schema.BY_KEY else ()))
+# The file rows each launcher setting a look may change comes from (invariant 7): the pair sets the Anti-aliasing and
+# the FSR 3 settings, and Render scale too when a Save picks SMAA (it runs at the output's own scale).
+ROWS_OF = {"resolution": ("output",), "fsr3_output_resolution": ("output",), "fh1_output_resolution": ("output",),
+           "resolution_scale": ("resolution_scale", "upscaler", "anti_aliasing"),
+           **{k: ("upscaler", "anti_aliasing") for k in ingame.PAIR_SOURCES}}
+SEVEN = (*TRACKED, "fsr3_mode", *(("fh1_upscaler", "fh1_output_resolution") if "fh1_upscaler" in schema.BY_KEY
+                                  else ()))
 VALID_AT_START = {"world_car_detail": ("console", "high", "ultra"), "world_shadow_filter": ("console", "soft", "softer"),
                   "vsync": ("true", "false"), "world_ambient_occlusion": ("off", "low", "high"),
                   "world_lighting": ("console", "realistic"),
                   **{k: ("0", *map(str, range(40, 91))) for k in schema.CAMERA_FOV_KEYS}}
 # The file row each followed launcher setting is in (the render rows go as one).
-ROW_OF = {"resolution": "output", "resolution_scale": "resolution_scale", "forza_antialiasing": "anti_aliasing"}
+ROW_OF = {"resolution": "output", "resolution_scale": "resolution_scale", "forza_antialiasing": "anti_aliasing",
+          "present_effect": "upscaler", "fsr3_output_resolution": "output"}
 RENDER_VALUES = {"output": ("720p", "1080p", "1440p", "4k"), "resolution_scale": ("1", "2", "3"),
                  "upscaler": ("off", "quality", "balanced", "dlss", "fsr3_quality", "fsr3_balanced",
                               "fsr3_performance", "fsr1_quality", "fsr1_balanced", "fsr1_performance"),
@@ -158,6 +171,11 @@ class World:
         self.looking = False
         self.injected = False     # a failure was injected in this step
         self.free_look = False    # this step's last look found the file free, and nothing failed after it
+        # The file's rows as the launcher last looked at or wrote them, whichever data folder (None: it never did),
+        # and row -> (value, the launcher's settings) for the rows it holds as its settings give them (7).
+        self.known = None
+        self.wrote = {}
+        self.look_read = False
 
     # --- the file -------------------------------------------------------------------------------------------
     def file(self, folder=None):
@@ -202,6 +220,24 @@ class World:
     def tracked(self):
         return {k: self.cfg.settings.get(k) for k in TRACKED}
 
+    def remember(self, rows, cfg=None):
+        """The launcher knows its data folder's file as `rows` (its look read it, or it wrote them): invariant 7's
+        baseline, and the rows it holds as its own settings give them (with those settings, for a Save of the
+        same value: Play's fallback is not the player's choice)."""
+        cfg = cfg or self.cfg
+        held = set((cfg.d.get("graphics_rows") or {}).get("held") or {})
+        self.known = {k: v for k, v in rows.items() if k in ingame.ROWS and k not in held}
+        wanted = ingame.rows_of(cfg)
+        snap = {k: cfg.settings.get(k) for k in SEVEN}
+        wrote = dict(self.wrote)
+        for row in ingame.ROWS:
+            value = rows.get(row)
+            if value is not None and wanted.get(row) == value and row not in held:
+                wrote[row] = (value, snap)
+            elif row in wrote and value is not None and wrote[row][0] != value:
+                del wrote[row]
+        self.wrote = wrote
+
     def launcher(self, change):
         """A launcher change as the page makes it: the look first, then the change, then the save."""
         self.look()
@@ -243,7 +279,8 @@ class World:
         mode = run.get("fh1_upscaler", "off")
         return {"world_car_detail": run.get("world_car_detail"), "frame_rate": run.get("frame_rate"),
                 "resolution_scale": run.get("resolution_scale"), "output": run.get("resolution") or "720p",
-                "anti_aliasing": mode if mode in ("smaa",) else "game"}
+                "anti_aliasing": (mode if mode in ("smaa", "fsr3_native") else
+                                  "integrated" if mode.startswith("fsr3_") else "game")}
 
     def game_save(self, rows, changed_only=True):
         """A Save on the game's Graphics screen: the rows changed there (ChangedRows: a value the screen already
@@ -256,8 +293,15 @@ class World:
         old = read_rows(self.file())
         current = {**old, **rows}
         self.write_file(json.dumps({"version": 1, "settings": current}).encode())
+        wrote = self.wrote
         for row, value in rows.items():
             for key, setting in self.saved_settings(row, value, rows).items():
+                if row in wrote and wrote[row][0] == value == (self.known or {}).get(row) and \
+                        wrote[row][1].get(key) != setting:
+                    # the value the launcher wrote there for another setting of its own (Play's fallback, ...): not
+                    # the player's choice, the setting stays
+                    self.ledger[key] = ("G", wrote[row][1].get(key), row)
+                    continue
                 wait = self.waiting_file.get(key)
                 if wait and wait[1] == self.file_value(key, current) and self.file_value(key, old) is not None and \
                         self.file_value(key, old) != wait[1] and self.cfg.settings.get(key) == wait[0]:
@@ -265,15 +309,7 @@ class World:
                     self.ledger[key] = ("G~", setting, (row, wait[0]))
                     continue
                 self.ledger[key] = ("G", setting, row)
-        if set(rows) & set(ingame.RENDER):
-            # the render rows go as one: the file's group after this Save is the newest change of each of them
-            for key, row in (("resolution", "output"), ("forza_antialiasing", "anti_aliasing"),
-                             ("resolution_scale", "resolution_scale")):
-                if row in current and row not in rows:
-                    value = current[row]
-                    setting = int(value) if key == "resolution_scale" else (
-                        "game" if value == "integrated" else value)
-                    self.ledger[key] = ("G", setting, row)
+        # (the other render rows of the file are not this Save's: what the launcher holds for them stands)
         if "anti_aliasing" in rows and self.ledger.get("resolution_scale", (None, None, None))[2] == "anti_aliasing":
             del self.ledger["resolution_scale"]   # the scale an earlier Save of SMAA ran at: this pair replaces it
         if rows.get("anti_aliasing") == "smaa" and self.cfg.settings.get("resolution_scale") not in (1, 2, 3) and \
@@ -285,11 +321,11 @@ class World:
     @staticmethod
     def file_value(key, rows):
         """The file's row for a launcher setting the walk follows."""
-        return rows.get({"resolution": "output", "forza_antialiasing": "anti_aliasing"}.get(key, key))
+        return rows.get(ROW_OF.get(key, key))
 
-    @staticmethod
-    def saved_settings(row, value, rows):
-        """The launcher settings a Save's row stands for (the ones the walk follows)."""
+    def saved_settings(self, row, value, rows):
+        """The launcher settings a Save's row stands for (the ones the walk follows): Output the one it stands for
+        after the Save (FSR 3 on: FSR 3's output; 720p: Resolution preset in every mode)."""
         if row == "world_car_detail":
             return {row: value}
         if row == "world_shadow_filter":
@@ -297,7 +333,13 @@ class World:
         if row == "frame_rate":
             return {row: int(value)}
         if row == "output":
-            return {"resolution": value}
+            upscaler = rows.get("upscaler")
+            fsr3 = upscaler.startswith("fsr3_") if upscaler else self.cfg.settings.get("present_effect") == "fsr3"
+            return {"fsr3_output_resolution" if fsr3 and value != "720p" else "resolution": value}
+        if row == "upscaler":
+            if value.startswith("fsr3_"):
+                return {"present_effect": "fsr3"}
+            return {"present_effect": "bilinear"} if self.cfg.settings.get("present_effect") == "fsr3" else {}
         if row == "resolution_scale" and rows.get("anti_aliasing") not in ("smaa",):
             return {row: int(value)}
         if row == "anti_aliasing":
@@ -331,11 +373,14 @@ class World:
         cfg.d = zlib.compress(json.dumps(cfg.d).encode())   # small while it waits in the frontier
         return (cfg, zlib.compress(self.path.read_bytes()) if self.path.exists() else None, files,
                 (self.session, self.locked, self.armed, dict(self.ledger), dict(self.seen), self.tick,
-                 dict(self.waiting_file)))
+                 dict(self.waiting_file), json.dumps([self.known, self.wrote])))
 
     def restore(self, snap):
-        cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting) = snap
+        cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting,
+                                    known) = snap
         self.waiting_file = dict(waiting)
+        self.known, self.wrote = json.loads(known)
+        self.wrote = {r: tuple(v) for r, v in self.wrote.items()}
         packed, cfg.d = cfg.d, None
         self.cfg = copy_config(cfg)
         cfg.d = packed
@@ -370,7 +415,7 @@ class World:
                            self.cfg.d.get("last_graphics_import") == now, self.session, self.locked, self.armed,
                            sorted(self.ledger.items()), sorted(self.waiting_file.items()),
                            getattr(self.cfg, "_graphics_write_state", None) is not None,
-                           {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}],
+                           {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}, self.known, self.wrote],
                           sort_keys=True, default=str)
 
 
@@ -389,6 +434,8 @@ class Walk:
                 value = b if cfg.settings.get(key) == a else a
                 if key == "forza_antialiasing" and antialiasing.refusal({**cfg.settings, key: value}):
                     return   # the page offers a separate method only on Vulkan at 16:9
+                if key == "present_effect" and value == "fsr3" and cfg.settings.get("forza_antialiasing") != "game":
+                    return   # (Play refuses FSR 3 with a separate method: the page turns that off first)
                 cfg.settings[key] = value
             return lambda: w.launcher(change)
 
@@ -461,7 +508,7 @@ class Walk:
             w.cfg.advanced["data_root"] = str(there)
             w.cfg.save()
             w.look()
-            w.ledger.clear()
+            w.ledger.clear()   # (invariant 7 checks that the move changed no setting the player did not change)
             w.waiting_file.clear()
 
         def restart():
@@ -480,6 +527,7 @@ class Walk:
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
             w.ledger["world_shadow_filter"] = ("G", "ultra", "world_shadow_filter")
+            w.known, w.wrote = None, {}   # a launcher.json without the record: the launcher knows nothing of the file
             w.load()
 
         def save(rows):
@@ -505,6 +553,7 @@ class Walk:
 
         def damage():
             w.write_file(b"{\"version\": 1, \"settings\": {")
+            w.known = {}   # (the file's rows are gone: a Save writes them anew)
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
 
@@ -513,6 +562,7 @@ class Walk:
             if w.file().exists():
                 w.file().unlink()
                 w.tick += 1
+                w.known = {}
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
 
@@ -527,6 +577,8 @@ class Walk:
             "restart": restart, "update": update,
             "g-car": save_car, "g-fr120": save({"frame_rate": "120"}), "g-fr60": save({"frame_rate": "60"}),
             "g-scale": save({"resolution_scale": "2"}), "g-output": save({"output": "1080p"}),
+            "native": toggle("forza_antialiasing", "game", "fsr3_native"),
+            "fsr3": toggle("present_effect", "bilinear", "fsr3"),
             "g-smaa": save_pair("smaa"), "g-game": save_pair("game"),
             "lock": lock, "i-write": arm("write"), "i-replace": arm("replace"), "i-read": arm("read"),
             "i-between": arm("between"), "damage": damage, "delete": delete,
@@ -553,6 +605,7 @@ class Walk:
                 w.check_write(Path(dst), Path(src))
                 real_replace(src, dst)
                 world.seen[str(Path(dst).parent)] = world.stamp(Path(dst).parent)
+                world.remember(read_rows(Path(dst)), world.writing or world.cfg)
                 return
             real_replace(src, dst)
 
@@ -567,10 +620,12 @@ class Walk:
             except FileNotFoundError:
                 if world.looking and Path(path).name == ingame.FILENAME:
                     world.looking = False
+                    world.look_read = True
                     world.seen[str(Path(path).parent)] = None   # the look found no file
                 raise
             if world.looking and Path(path).name == ingame.FILENAME:
                 world.looking = False
+                world.look_read = True
                 world.seen[str(Path(path).parent)] = out[1]   # the import's look at the file
             return out
 
@@ -587,12 +642,21 @@ class Walk:
                 world.writing = None
 
         def import_pending(cfg, *args, **kwargs):
-            world.looking = True
+            folder = Path(cfg.data_home())
+            before = {k: cfg.settings.get(k) for k in SEVEN}
+            rows_then, known = read_rows(folder / ingame.FILENAME), world.known
+            world.looking, world.look_read = True, False
             try:
                 return real_import(cfg, *args, **kwargs)
             finally:
                 world.looking = False
                 world.free_look = not world.locked and not world.injected
+                w.check_seven(cfg, before, rows_then, known)
+                record = cfg.d.get("graphics_rows") or {}
+                if record.get("folder") == str(folder) and record.get("stamp") == world.stamp(folder):
+                    world.remember(read_rows(folder / ingame.FILENAME), cfg)   # (with what the look wrote)
+                elif world.look_read:
+                    world.remember(rows_then, cfg)   # what the look read (a Save landed while it wrote)
 
         def save_car_now():
             world.save_car()
@@ -619,6 +683,17 @@ class Walk:
         for key in set(old) | set(new):
             if key in ingame.ROWS and old.get(key) != new.get(key) and new.get(key) != wanted.get(key):
                 self.problem(f"2: wrote {key}={new.get(key)!r}, the launcher has {wanted.get(key)!r}")
+
+    def check_seven(self, cfg, before, rows_then, known):
+        """Invariant 7, at each look: a setting the look changed comes from a row the file holds otherwise than when
+        the launcher last looked at it or wrote it (in any data folder: a move to a copy is no Save)."""
+        if known is None:
+            return   # a file this launcher never looked at: what it holds is what the game runs (the file wins)
+        for key, value in before.items():
+            if cfg.settings.get(key) != value and not any(rows_then.get(row) != known.get(row)
+                                                         for row in ROWS_OF.get(key, (key,))):
+                self.problem(f"7: a look changed {key} {value!r} -> {cfg.settings.get(key)!r}, but its rows "
+                             f"{ROWS_OF.get(key, (key,))} hold what the launcher last saw")
 
     # --- invariants 5 and 6 -------------------------------------------------------------------------------------
     def settled(self):
@@ -725,10 +800,12 @@ class WalkTests(unittest.TestCase):
     CI_DEPTH = 3
     # The events walked in CI at CI_DEPTH (every event at depth 2); FORZA_WALK_EVENTS=all walks every event deeper.
     CI_EVENTS = ("car", "fr90", "scale", "default", "smaa", "backend", "play", "exit", "switch-copy", "restart",
-                 "update", "g-car", "g-fr60", "g-smaa", "lock", "i-write", "i-replace", "i-read", "i-between",
-                 "damage", "delete")
-    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away")
-    CI_START_DEPTH = {"waiting, Saved away": 2}   # (the Save back, then a writer: enough for that known window)
+                 "update", "g-car", "g-fr60", "g-scale", "g-smaa", "lock", "i-write", "i-replace", "i-read",
+                 "i-between", "damage", "delete")
+    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away", "FSR 3 on",
+                 "fallback")
+    # (the Save back, then a writer: enough for that known window; a Save of one row, then a look or a move)
+    CI_START_DEPTH = {"waiting, Saved away": 2, "FSR 3 on": 2, "fallback": 2}
 
     def world(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -765,6 +842,18 @@ class WalkTests(unittest.TestCase):
         out.append(("waiting", w.snapshot()))
         w.game_save({"frame_rate": "120"})   # a Save away from the value the waiting change has to replace
         out.append(("waiting, Saved away", w.snapshot()))
+        # Rows the launcher wrote that are not one setting taken back: FSR 3 on with a Resolution preset (1440p)
+        # other than its output (4K), so Output is FSR 3's; FSR Native AA at 720p, where Play runs (and the file
+        # holds) the game's own anti-aliasing instead.
+        w.restore(out[0][1])
+        w.launcher(lambda cfg: cfg.settings.update(present_effect="fsr3", fsr3_mode="quality",
+                                                   fsr3_output_resolution="4k"))
+        out.append(("FSR 3 on", w.snapshot()))
+        w.restore(out[0][1])
+        w.launcher(lambda cfg: cfg.settings.update(forza_antialiasing="fsr3_native"))
+        w.launcher(lambda cfg: cfg.settings.update(resolution="720p"))
+        assert w.rows().get("anti_aliasing") == "game", w.rows()
+        out.append(("fallback", w.snapshot()))
         return out
 
     def walk(self, depth, names):
