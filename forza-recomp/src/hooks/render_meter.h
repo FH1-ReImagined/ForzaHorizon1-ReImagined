@@ -26,12 +26,19 @@ inline constinit thread_local uint32_t t_lists = 0;
 
 // gpu_wait.cpp: D3D's wait for the GPU starts (sub_829F03B0); one poll of it returned at `end`
 // after `blocked` ns blocked on the GPU's word or asleep; `fence`: the fence loop's poll.
+// `known` false: the poll yielded past the wait's 200 us phase (Windows with gpu_wait_blocking off,
+// or without a high-resolution timer), so the wait's split between CPU and blocked is not known.
+// GpuUntimed(): FORZA_GPU_WAIT=spin (the game's loop): the waits are not timed at all.
 void GpuBegin(int64_t now);
-void GpuPoll(int64_t end, int64_t blocked, bool fence);
+void GpuPoll(int64_t end, int64_t blocked, bool fence, bool known);
+void GpuUntimed();
 // render_idle.cpp: a render pass with no main frame to draw slept `ns` waiting for one. One sleep
 // loop in 16 has its CPU time read: SampleSleep() says whether this one is, and then CpuNs() before
 // and after it gives `cpu_ns`.
+// CpuPrecise(): false on Windows without an invariant time stamp counter (GetThreadTimes' 15.6 ms
+// steps): no sleep loop is sampled then, and the sleeps' CPU counts as busy.
 bool SampleSleep();
+bool CpuPrecise();
 uint64_t CpuNs();
 void Asleep(int64_t ns, int64_t cpu_ns, bool sampled);
 // frame_time.cpp render_hold: the render thread waits for the HUD worker.

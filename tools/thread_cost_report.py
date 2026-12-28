@@ -5,7 +5,8 @@
 Prints, a frame on average over the rows chosen: the render thread's frame, its CPU, busy time,
 its waits (for the GPU with its blocked part, asleep for a main frame, for the HUD worker), the time
 off the CPU in no timed wait, the draw calls and command lists; and the main loop's frames a
-second and its CPU, render sync and queue waits a main frame. With:
+second and, a main frame, its busy time, its wait for room in the render thread's queue, render
+sync, its vblank wait and its off time. With:
 
   --cost COST.csv   the GPU plugin's frame cost CSV (--fh1_frame_cost_csv) over the same wall
                     clock (the `epoch` columns): its frames, frame time, command processor CPU,
@@ -20,19 +21,28 @@ second and its CPU, render sync and queue waits a main frame. With:
                               [--threads FILE --render-tid N [--main-tid M]] [--check] [--json OUT]
 
 --from / --to are the CSV's `t` (seconds since the render thread's first frame). --check exits 1
-when a check fails: every row's parts add up to its frame (busy + waits + off = frame, within
-the CSV's rounding); off the CPU in no timed wait is not below 0 on average; with --threads, the
-meter's CPU of each thread is within 5% of /proc's.
+when a check fails: every row's parts add up to its frame, the render thread's and the main
+loop's (within the CSV's rounding); off the CPU in no timed wait is not below 0 on average; with
+--threads, the meter's CPU of each thread is within 5% of /proc's.
+
+What the checks can show: the parts add up by the meter's arithmetic, so that check only shows the
+CSV was written and read right. On Linux the thread clock and /proc's run time are the same kernel
+counter, so their agreement shows the clock is read at the right points, not that a wait's part
+before blocking was on the CPU. What can catch an accounting error is `off` going below 0, and
+`off` against /proc's run-queue time (it should be about as large or larger: other untimed waits
+add to it, and run-queue time inside the timed waits leaves it).
 """
 import argparse
 import csv
 import json
 import sys
 
-RENDER = ["ms", "cpu_ms", "busy_ms", "gpu_wait_ms", "gpu_wait_blocked_ms", "gpu_fence_wait_ms",
-          "main_frame_wait_ms", "main_frame_wait_cpu_ms", "hud_wait_ms", "off_ms", "gpu_waits",
-          "draw_calls", "command_lists"]
-MAIN = ["main_frames", "main_ms", "main_cpu_ms", "main_queue_ms", "main_sync_ms", "main_off_ms"]
+RENDER = ["ms", "cpu_ms", "busy_ms", "gpu_wait_ms", "gpu_wait_blocked_ms",
+          "gpu_wait_split_unknown_ms", "gpu_fence_wait_ms", "main_frame_wait_ms",
+          "main_frame_wait_cpu_ms", "hud_wait_ms", "off_ms", "gpu_waits", "draw_calls",
+          "command_lists"]
+MAIN = ["main_frames", "main_ms", "main_cpu_ms", "main_busy_ms", "main_queue_ms", "main_sync_ms",
+        "main_vblank_ms", "main_off_ms"]
 COST = ["ms", "cpu_ms", "decoder_cpu_ms", "ring_empty_ms", "guest_wait_ms", "guest_wait_store_ms",
         "guest_wait_other_ms", "gpu_wait_ms", "present_wait_ms", "draws"]
 ADD_UP = 0.01       # ms a row: the CSV's three decimals over seven columns
@@ -48,8 +58,10 @@ def num(v):
 
 
 def load(path):
+    """The rows, without a cut one (the game flushes the CSV once a second and never closes it, so
+    a run that was stopped can end in half a row)."""
     with open(path, newline="") as f:
-        return list(csv.DictReader(f))
+        return [r for r in csv.DictReader(f) if None not in r.values() and None not in r]
 
 
 def pick(rows, t_from, t_to):
@@ -89,7 +101,12 @@ def cost_window(rows, epoch_from, epoch_to):
 
 def proc_window(path, epoch_from, epoch_to, tids):
     with open(path) as f:
-        snaps = [json.loads(line) for line in f]
+        snaps = []
+        for line in f:
+            try:
+                snaps.append(json.loads(line))
+            except ValueError:  # a cut or blank line (the sampler stopped mid-write)
+                continue
     if not snaps:
         return {}
     a = min(snaps, key=lambda s: abs(s["t"] - epoch_from))
@@ -107,12 +124,17 @@ def checks(rows, summary, proc, frames_in_proc):
     failures = []
     bad = 0
     for r in rows:
-        if r["cpu_ms"] == "":
-            continue
+        if r["busy_ms"] == "" or r["off_ms"] == "":
+            continue  # busy and off not known in that row
         parts = (num(r["busy_ms"]) + num(r["gpu_wait_ms"]) + num(r["main_frame_wait_ms"]) +
                  num(r["hud_wait_ms"]) + num(r["off_ms"]))
         if abs(parts - num(r["ms"])) > ADD_UP:
             bad += 1
+        if r["main_busy_ms"] != "" and r["main_off_ms"] != "" and num(r["main_frames"]) > 0:
+            main = (num(r["main_busy_ms"]) + num(r["main_queue_ms"]) + num(r["main_sync_ms"]) +
+                    num(r["main_vblank_ms"]) + num(r["main_off_ms"]))
+            if abs(main - num(r["main_ms"])) > ADD_UP:
+                bad += 1
     if bad:
         failures.append("parts add up: %d of %d rows off by more than %.3f ms" % (bad, len(rows), ADD_UP))
     if summary["cpu_known"] and summary["off_ms"] < OFF_FLOOR:
@@ -161,11 +183,12 @@ def main(argv=None):
                                        s["gpu_fence_wait_ms"], s["gpu_waits"],
                                        s["main_frame_wait_ms"], s["main_frame_wait_cpu_ms"]))
     print("  %.0f draw calls, %.0f command lists" % (s["draw_calls"], s["command_lists"]))
-    print("main loop: %.2f frames a second (%.3f a render frame); a main frame: %.3f ms = CPU %.3f "
-          "+ render sync %.3f + off %.3f (queue wait %.3f)" %
+    print("main loop: %.2f frames a second (%.3f a render frame); a main frame: %.3f ms = busy %.3f "
+          "+ queue %.3f + render sync %.3f + vblank %.3f + off %.3f (CPU %.3f)" %
           (s["main_frames_per_s"], s["main_frames_per_frame"], s["main_ms_per_main_frame"],
-           s["main_cpu_ms_per_main_frame"], s["main_sync_ms_per_main_frame"],
-           s["main_off_ms_per_main_frame"], s["main_queue_ms_per_main_frame"]))
+           s["main_busy_ms_per_main_frame"], s["main_queue_ms_per_main_frame"],
+           s["main_sync_ms_per_main_frame"], s["main_vblank_ms_per_main_frame"],
+           s["main_off_ms_per_main_frame"], s["main_cpu_ms_per_main_frame"]))
     result = {"meter": s}
     if a.cost:
         c = cost_window(load(a.cost), s["epoch_from"], s["epoch_to"])

@@ -17,9 +17,17 @@
 // render_idle.cpp's sleep loops (their wakeups every 50 us: measured on one loop in
 // kSleepSample, which costs two thread CPU time reads, and the others at the same share):
 //   busy = CPU - (the GPU waits' wall clock - their blocked part) - the sleep loops' CPU
-// so busy + the waits + off = frame. A yield in a GPU wait that gave the core away makes busy lower
-// by that much. The render loop's passes with nothing to draw (their jobs, their spin and yields
-// before render_idle.cpp sleeps) are busy.
+// so busy + the waits + off = frame. A yield in a GPU wait's 20-200 us phase that gave the core away
+// makes busy lower by that much (at most that phase, once a wait). Where a GPU wait yields past that
+// phase (Windows with gpu_wait_blocking off, or without a high-resolution timer) its split is not
+// known, and the line says so instead of printing busy and off. The render loop's passes with
+// nothing to draw (their jobs, their spin and yields before render_idle.cpp sleeps) are busy.
+//
+// The main loop's frame (one call of its frame time function to the next) splits the same way:
+//   frame = busy + its queue wait + render sync + its vblank wait + off
+// where the queue wait (yields for room in the render thread's queue) is taken to be on the CPU
+// (a yield returns at once while a core is free) and busy is its CPU time less that. Its vblank
+// wait and its queue wait are hooked in the Title Update 4 build only.
 #pragma once
 
 #include <algorithm>
@@ -33,6 +41,7 @@ namespace forza::render_meter {
 struct Totals {
   int64_t gpu = 0;          // D3D's waits for the GPU: from the wait's start to its last poll's return
   int64_t gpu_blocked = 0;  // of it blocked on the GPU's word or asleep between polls
+  int64_t gpu_unknown = 0;  // of `gpu`, waits that yielded past the 200 us phase: split not known
   int64_t gpu_fence = 0;    // of `gpu`, the waits in the fence loop (gpu_wait.cpp kSwapWaitReturn)
   int64_t main_frame = 0;   // asleep with no main frame to draw (render_idle.cpp's sleep loops)
   int64_t main_frame_cpu = 0;  // the CPU time of those loops (their wakeups; see Asleep)
@@ -52,19 +61,22 @@ class Clock {
     gpu_open_ = true;
     gpu_start_ = gpu_end_ = now;
     gpu_blocked_ = 0;
-    gpu_fence_ = gpu_polled_ = false;
+    gpu_fence_ = gpu_polled_ = gpu_unknown_ = false;
   }
   // One poll of it returned at `end`, after `blocked` ns blocked or asleep; `fence`: the fence
-  // loop's poll. The wait's end is its last poll's return, taken at the next call here.
-  void GpuPoll(int64_t end, int64_t blocked, bool fence) {
+  // loop's poll; `known` false: it yielded past the 200 us phase (on the CPU or off it). The wait's
+  // end is its last poll's return, taken at the next call here.
+  void GpuPoll(int64_t end, int64_t blocked, bool fence, bool known = true) {
     if (!gpu_open_) return;
     gpu_polled_ = true;
     gpu_end_ = std::max(gpu_end_, end);
     gpu_blocked_ += std::max<int64_t>(blocked, 0);
     gpu_fence_ = gpu_fence_ || fence;
+    gpu_unknown_ = gpu_unknown_ || !known;
   }
   // render_idle.cpp's sleep loops with no main frame to draw: one loop in kSleepSample has its CPU
-  // time read (SampleSleep() says which), the others count at the share those loops had.
+  // time read (SampleSleep() says which), the others count at the share the sampled loops of this
+  // minute had (of the last minute that had one, until this one has).
   static constexpr uint32_t kSleepSample = 16;
   bool SampleSleep() { return sleeps_++ % kSleepSample == 0; }
   // A loop took `ns`; `cpu_ns` of it on the CPU when `sampled`.
@@ -79,7 +91,14 @@ class Clock {
       totals.main_frame_cpu += cpu;
     } else if (sampled_wall_ > 0) {
       totals.main_frame_cpu += int64_t(double(ns) * double(sampled_cpu_) / double(sampled_wall_));
+    } else if (last_share_ >= 0) {
+      totals.main_frame_cpu += int64_t(double(ns) * last_share_);
     }
+  }
+  // A minute ends: the next one measures its own share.
+  void NewMinute() {
+    if (sampled_wall_ > 0) last_share_ = double(sampled_cpu_) / double(sampled_wall_);
+    sampled_wall_ = sampled_cpu_ = 0;
   }
   // The render thread waits for the HUD worker (a slot, or the pass end's event).
   void HudBegin(int64_t now) {
@@ -104,6 +123,7 @@ class Clock {
     const int64_t d = gpu_end_ - gpu_start_;
     totals.gpu += d;
     totals.gpu_blocked += std::min(gpu_blocked_, d);
+    if (gpu_unknown_) totals.gpu_unknown += d;
     if (gpu_fence_) totals.gpu_fence += d;
     ++totals.gpu_waits;
   }
@@ -112,9 +132,10 @@ class Clock {
     hud_start_ = now;
   }
 
-  bool gpu_open_ = false, gpu_polled_ = false, gpu_fence_ = false;
+  bool gpu_open_ = false, gpu_polled_ = false, gpu_fence_ = false, gpu_unknown_ = false;
   uint32_t sleeps_ = 0;
   int64_t sampled_wall_ = 0, sampled_cpu_ = 0;
+  double last_share_ = -1;
   int64_t gpu_start_ = 0, gpu_end_ = 0, gpu_blocked_ = 0;
   int64_t hud_start_ = 0;
   int hud_depth_ = 0;
@@ -124,11 +145,20 @@ class Clock {
 // function, frame_time.cpp).
 struct MainTotals {
   uint64_t frames = 0;
-  int64_t wall = 0;   // from one main frame's start to the next
-  int64_t cpu = 0;    // its CPU time in them
-  int64_t queue = 0;  // yielding for room in the render thread's queue (sub_82424B80; on the CPU
-                      // or not, as the yields go)
-  int64_t sync = 0;   // blocked: render sync and the wait for a held render pass
+  int64_t wall = 0;    // from one main frame's start to the next
+  int64_t cpu = 0;     // its CPU time in them
+  int64_t queue = 0;   // yielding for room in the render thread's queue (sub_82424B80), taken to be
+                       // on the CPU
+  int64_t sync = 0;    // blocked: render sync and the wait for a held render pass
+  int64_t vblank = 0;  // blocked: its wait for the vblank's release (the frame cap)
+};
+
+// What the build and the settings let the meter time (the line leaves out what it does not).
+struct Timed {
+  bool draws = true;        // D3D draw calls are counted (Title Update 4)
+  bool main_waits = true;   // the main loop's queue and vblank waits are hooked (Title Update 4)
+  bool sleeps_cpu = true;   // the sleeps' CPU time is read (a precise thread clock)
+  bool gpu = true;          // the GPU waits are timed (not FORZA_GPU_WAIT=spin)
 };
 
 // One render thread frame (ms), with the main loop's frames that ended in it.
@@ -136,20 +166,23 @@ struct Frame {
   double ms = 0;
   double cpu_ms = 0;
   bool cpu_known = false;
-  double gpu_ms = 0, gpu_blocked_ms = 0, gpu_fence_ms = 0;
+  double gpu_ms = 0, gpu_blocked_ms = 0, gpu_unknown_ms = 0, gpu_fence_ms = 0;
   double main_frame_ms = 0, main_frame_cpu_ms = 0;
   double hud_ms = 0;
   uint32_t gpu_waits = 0, draws = 0, lists = 0;
   uint32_t main_frames = 0;
-  double main_ms = 0, main_cpu_ms = 0, main_queue_ms = 0, main_sync_ms = 0;
+  double main_ms = 0, main_cpu_ms = 0, main_queue_ms = 0, main_sync_ms = 0, main_vblank_ms = 0;
 
   double Blocked() const { return gpu_blocked_ms + (main_frame_ms - main_frame_cpu_ms) + hud_ms; }
   double Waits() const { return gpu_ms + main_frame_ms + hud_ms; }
+  // Busy and off are known: a CPU time, and no GPU wait that yielded past its 200 us phase.
+  bool SplitKnown() const { return cpu_known && gpu_unknown_ms <= 0; }
   // CPU outside the waits (see the top of the file).
   double Busy() const { return cpu_ms - (gpu_ms - gpu_blocked_ms) - main_frame_cpu_ms; }
   // Neither on a CPU nor in a timed wait's blocked part.
   double Off() const { return ms - cpu_ms - Blocked(); }
-  double MainOff() const { return main_ms - main_cpu_ms - main_sync_ms; }
+  double MainBusy() const { return main_cpu_ms - main_queue_ms; }
+  double MainOff() const { return main_ms - main_cpu_ms - main_sync_ms - main_vblank_ms; }
 };
 
 inline double Ms(int64_t ns) { return double(ns) * 1e-6; }
@@ -164,6 +197,7 @@ inline Frame Between(int64_t frame_ns, int64_t cpu_ns, bool cpu_known, const Tot
   f.cpu_ms = cpu_known ? Ms(cpu_ns) : 0;
   f.gpu_ms = Ms(now.gpu - before.gpu);
   f.gpu_blocked_ms = Ms(now.gpu_blocked - before.gpu_blocked);
+  f.gpu_unknown_ms = Ms(now.gpu_unknown - before.gpu_unknown);
   f.gpu_fence_ms = Ms(now.gpu_fence - before.gpu_fence);
   f.main_frame_ms = Ms(now.main_frame - before.main_frame);
   f.main_frame_cpu_ms = Ms(now.main_frame_cpu - before.main_frame_cpu);
@@ -176,32 +210,47 @@ inline Frame Between(int64_t frame_ns, int64_t cpu_ns, bool cpu_known, const Tot
   f.main_cpu_ms = Ms(main_now.cpu - main_before.cpu);
   f.main_queue_ms = Ms(main_now.queue - main_before.queue);
   f.main_sync_ms = Ms(main_now.sync - main_before.sync);
+  f.main_vblank_ms = Ms(main_now.vblank - main_before.vblank);
   return f;
 }
 
 // The opt-in CSV (fh1_thread_cost_csv): one row per render thread frame.
 constexpr const char kCsvHeader[] =
-    "epoch,t,ms,cpu_ms,busy_ms,gpu_wait_ms,gpu_wait_blocked_ms,gpu_fence_wait_ms,"
-    "main_frame_wait_ms,main_frame_wait_cpu_ms,hud_wait_ms,off_ms,gpu_waits,draw_calls,"
-    "command_lists,main_frames,main_ms,main_cpu_ms,main_queue_ms,main_sync_ms,main_off_ms\n";
+    "epoch,t,ms,cpu_ms,busy_ms,gpu_wait_ms,gpu_wait_blocked_ms,gpu_wait_split_unknown_ms,"
+    "gpu_fence_wait_ms,main_frame_wait_ms,main_frame_wait_cpu_ms,hud_wait_ms,off_ms,gpu_waits,"
+    "draw_calls,command_lists,main_frames,main_ms,main_cpu_ms,main_busy_ms,main_queue_ms,"
+    "main_sync_ms,main_vblank_ms,main_off_ms\n";
 
-// `epoch`: the system clock (s, as the frame cost CSV's), `t`: s since the first frame.
-// CPU columns are empty where the CPU time is not known.
-inline std::string CsvRow(const Frame& f, double epoch, double t) {
-  char cpu[96] = ",";  // two empty columns
-  if (f.cpu_known) std::snprintf(cpu, sizeof(cpu), "%.3f,%.3f", f.cpu_ms, f.Busy());
-  char off[32] = "";
-  if (f.cpu_known) std::snprintf(off, sizeof(off), "%.3f", f.Off());
-  char main_off[32] = "";
-  if (f.cpu_known) std::snprintf(main_off, sizeof(main_off), "%.3f", f.MainOff());
-  char row[512];
-  std::snprintf(row, sizeof(row),
-                "%.4f,%.4f,%.3f,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s,%u,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,"
-                "%s\n",
-                epoch, t, f.ms, cpu, f.gpu_ms, f.gpu_blocked_ms, f.gpu_fence_ms, f.main_frame_ms,
-                f.main_frame_cpu_ms, f.hud_ms, off, f.gpu_waits, f.draws, f.lists,
-                f.main_frames, f.main_ms, f.main_cpu_ms, f.main_queue_ms, f.main_sync_ms,
-                main_off);
+namespace detail {
+inline std::string Num(bool known, double v) {
+  if (!known) return std::string();
+  char b[32];
+  std::snprintf(b, sizeof(b), "%.3f", v);
+  return b;
+}
+inline std::string Count(bool known, uint32_t v) { return known ? std::to_string(v) : std::string(); }
+}  // namespace detail
+
+// `epoch`: the system clock (s, as the frame cost CSV's), `t`: s since the first frame. A column
+// is empty where its value is not known or not timed in this build (`timed`).
+inline std::string CsvRow(const Frame& f, double epoch, double t, const Timed& timed = Timed()) {
+  using detail::Count;
+  using detail::Num;
+  const bool split = f.SplitKnown() && timed.gpu;
+  const bool mw = timed.main_waits;
+  char row[640];
+  std::snprintf(
+      row, sizeof(row),
+      "%.4f,%.4f,%.3f,%s,%s,%s,%s,%s,%s,%.3f,%s,%.3f,%s,%u,%s,%u,%u,%.3f,%s,%s,%s,%.3f,%s,%s\n",
+      epoch, t, f.ms, Num(f.cpu_known, f.cpu_ms).c_str(), Num(split, f.Busy()).c_str(),
+      Num(timed.gpu, f.gpu_ms).c_str(), Num(timed.gpu, f.gpu_blocked_ms).c_str(),
+      Num(timed.gpu, f.gpu_unknown_ms).c_str(), Num(timed.gpu, f.gpu_fence_ms).c_str(),
+      f.main_frame_ms, Num(timed.sleeps_cpu, f.main_frame_cpu_ms).c_str(), f.hud_ms,
+      Num(split, f.Off()).c_str(), f.gpu_waits, Count(timed.draws, f.draws).c_str(), f.lists,
+      f.main_frames, f.main_ms, Num(f.cpu_known, f.main_cpu_ms).c_str(),
+      Num(f.cpu_known && mw, f.MainBusy()).c_str(), Num(mw, f.main_queue_ms).c_str(),
+      f.main_sync_ms, Num(mw, f.main_vblank_ms).c_str(),
+      Num(f.cpu_known && mw, f.MainOff()).c_str());
   return row;
 }
 
@@ -223,6 +272,7 @@ class Minute {
     sum_.cpu_ms += f.cpu_ms;
     sum_.gpu_ms += f.gpu_ms;
     sum_.gpu_blocked_ms += f.gpu_blocked_ms;
+    sum_.gpu_unknown_ms += f.gpu_unknown_ms;
     sum_.gpu_fence_ms += f.gpu_fence_ms;
     sum_.main_frame_ms += f.main_frame_ms;
     sum_.main_frame_cpu_ms += f.main_frame_cpu_ms;
@@ -235,6 +285,7 @@ class Minute {
     sum_.main_cpu_ms += f.main_cpu_ms;
     sum_.main_queue_ms += f.main_queue_ms;
     sum_.main_sync_ms += f.main_sync_ms;
+    sum_.main_vblank_ms += f.main_vblank_ms;
     return now_seconds - window_start_ >= kIntervalSeconds;
   }
 
@@ -242,51 +293,80 @@ class Minute {
   const Frame& Sum() const { return sum_; }
   uint64_t Frames() const { return frames_; }
 
-  // The line for the minute that ends now; starts the next one. `draws_counted`: the build counts
-  // D3D draw calls (Title Update 4; the disc build counts command lists only).
-  std::string Line(double now_seconds, bool draws_counted = true) {
+  // The line for the minute that ends now; starts the next one. `timed`: what this build and these
+  // settings time (what they do not is left out or named, never printed as 0).
+  std::string Line(double now_seconds, const Timed& timed = Timed()) {
     const double seconds = std::max(now_seconds - window_start_, 1e-3);
     const double n = frames_ ? double(frames_) : 1.0;
     const Frame& s = sum_;
-    char counts[128];
-    if (draws_counted) {
-      std::snprintf(counts, sizeof(counts), "%.0f draw calls, %.0f command lists, %.1f GPU waits",
-                    double(s.draws) / n, double(s.lists) / n, double(s.gpu_waits) / n);
+    const bool cpu = cpu_frames_ == frames_ && frames_;
+    char counts[160];
+    int used = std::snprintf(counts, sizeof(counts), "CPU ");
+    if (cpu) {
+      used += std::snprintf(counts + used, sizeof(counts) - used, "%.1f ms", s.cpu_ms / n);
     } else {
-      std::snprintf(counts, sizeof(counts), "%.0f command lists, %.1f GPU waits",
-                    double(s.lists) / n, double(s.gpu_waits) / n);
+      used += std::snprintf(counts + used, sizeof(counts) - used, "time unknown");
     }
-    char render[448];
-    if (cpu_frames_ == frames_ && frames_) {
+    if (cpu && !timed.sleeps_cpu)
+      used += std::snprintf(counts + used, sizeof(counts) - used,
+                            " (the sleeps' CPU not measured: in busy)");
+    if (timed.draws)
+      used += std::snprintf(counts + used, sizeof(counts) - used, ", %.0f draw calls",
+                            double(s.draws) / n);
+    used += std::snprintf(counts + used, sizeof(counts) - used, ", %.0f command lists",
+                          double(s.lists) / n);
+    if (timed.gpu)
+      std::snprintf(counts + used, sizeof(counts) - used, ", %.1f GPU waits",
+                    double(s.gpu_waits) / n);
+    char render[512];
+    if (!timed.gpu) {  // FORZA_GPU_WAIT=spin: the game's own loop, untimed
+      std::snprintf(render, sizeof(render),
+                    "%.1f ms, of it %.1f for a main frame + %.1f for the HUD worker; the GPU waits "
+                    "not timed (FORZA_GPU_WAIT=spin) (%s)",
+                    s.ms / n, s.main_frame_ms / n, s.hud_ms / n, counts);
+    } else if (cpu && s.gpu_unknown_ms <= 0) {
       std::snprintf(render, sizeof(render),
                     "%.1f ms = %.1f busy + %.1f waiting for the GPU + %.1f for a main frame + %.1f "
-                    "for the HUD worker + %.1f off the CPU in no timed wait (CPU %.1f ms, %s)",
+                    "for the HUD worker + %.1f off the CPU in no timed wait (%s)",
                     s.ms / n, s.Busy() / n, s.gpu_ms / n, s.main_frame_ms / n, s.hud_ms / n,
-                    s.Off() / n, s.cpu_ms / n, counts);
-    } else {  // no CPU time (a platform without a thread clock): the waits only
+                    s.Off() / n, counts);
+    } else {  // no CPU time, or GPU waits that yielded: the waits only
       std::snprintf(render, sizeof(render),
                     "%.1f ms, of it %.1f waiting for the GPU + %.1f for a main frame + %.1f for "
-                    "the HUD worker (CPU time unknown; %s)",
-                    s.ms / n, s.gpu_ms / n, s.main_frame_ms / n, s.hud_ms / n, counts);
+                    "the HUD worker; busy and off not known (%s)",
+                    s.ms / n, s.gpu_ms / n, s.main_frame_ms / n, s.hud_ms / n,
+                    cpu ? (std::string(counts) + "; the GPU waits yielded").c_str() : counts);
     }
-    char main[320] = "main loop: no frames";
+    char main[384] = "main loop: no frames";
     if (s.main_frames) {
       const double m = double(s.main_frames);
-      if (cpu_frames_ == frames_) {
+      if (cpu && timed.main_waits) {
+        std::snprintf(main, sizeof(main),
+                      "main loop %.1f frames a second, a frame: %.1f ms = %.1f busy + %.1f yielding "
+                      "for room in the render thread's queue + %.1f render sync + %.1f waiting for "
+                      "the vblank + %.1f off the CPU in no timed wait (CPU %.1f ms)",
+                      m / seconds, s.main_ms / m, s.MainBusy() / m, s.main_queue_ms / m,
+                      s.main_sync_ms / m, s.main_vblank_ms / m, s.MainOff() / m, s.main_cpu_ms / m);
+      } else if (cpu) {  // the disc build: no queue or vblank hook
         std::snprintf(main, sizeof(main),
                       "main loop %.1f frames a second, a frame: %.1f ms = %.1f CPU + %.1f render "
-                      "sync + %.1f off the CPU in no timed wait (%.1f of it in its wait for room in "
-                      "the render thread's queue)",
+                      "sync + %.1f off the CPU in no timed wait (its vblank wait is in it)",
                       m / seconds, s.main_ms / m, s.main_cpu_ms / m, s.main_sync_ms / m,
-                      s.MainOff() / m, s.main_queue_ms / m);
+                      s.main_ms / m - s.main_cpu_ms / m - s.main_sync_ms / m);
+      } else if (timed.main_waits) {
+        std::snprintf(main, sizeof(main),
+                      "main loop %.1f frames a second, a frame: %.1f ms, of it %.1f yielding for "
+                      "room in the render thread's queue, %.1f render sync and %.1f waiting for the "
+                      "vblank",
+                      m / seconds, s.main_ms / m, s.main_queue_ms / m, s.main_sync_ms / m,
+                      s.main_vblank_ms / m);
       } else {
         std::snprintf(main, sizeof(main),
-                      "main loop %.1f frames a second, a frame: %.1f ms, of it %.1f render sync and "
-                      "%.1f in its wait for room in the render thread's queue",
-                      m / seconds, s.main_ms / m, s.main_sync_ms / m, s.main_queue_ms / m);
+                      "main loop %.1f frames a second, a frame: %.1f ms, of it %.1f render sync",
+                      m / seconds, s.main_ms / m, s.main_sync_ms / m);
       }
     }
-    char text[896];
+    char text[1024];
     std::snprintf(text, sizeof(text), "Render thread minute %u: %.1f fps; a frame: %s; %s",
                   ++lines_, double(frames_) / seconds, render, main);
     window_start_ = now_seconds;

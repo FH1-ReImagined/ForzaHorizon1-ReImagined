@@ -137,8 +137,7 @@ void FrameParts() {
 }
 
 // One line a minute: due a minute after the first frame, averages a frame, then starts again.
-void MinuteLine() {
-  rm::Minute m;
+rm::Frame Typical() {
   rm::Frame f;
   f.ms = 33.0;
   f.cpu_ms = 18.0;
@@ -155,7 +154,24 @@ void MinuteLine() {
   f.main_ms = 33.0;
   f.main_cpu_ms = 9.0;
   f.main_sync_ms = 0;
-  f.main_queue_ms = 0.1;
+  f.main_queue_ms = 3.0;
+  f.main_vblank_ms = 20.0;
+  return f;
+}
+
+std::string OneMinute(const rm::Frame& f, const rm::Timed& timed = rm::Timed()) {
+  rm::Minute m;
+  m.OnFrame(f, 0);
+  m.OnFrame(f, 61);
+  const std::string line = m.Line(61, timed);
+  std::printf("%s\n", line.c_str());
+  return line;
+}
+
+// One line a minute: due a minute after the first frame, averages a frame, then starts again.
+void MinuteLine() {
+  rm::Minute m;
+  const rm::Frame f = Typical();
   double t = 0;
   bool due = false;
   int frames = 0;
@@ -169,60 +185,114 @@ void MinuteLine() {
   CHECK(m.Frames() == uint64_t(frames));
   const std::string line = m.Line(t);
   std::printf("%s\n", line.c_str());
-  CHECK(line.rfind("Render thread minute 1: ", 0) == 0);
+  CHECK(line.rfind("Render thread minute 1: 30.3 fps; ", 0) == 0);
   // 33.0 = 17.0 busy + 1.0 + 10.0 + 0.2 + 4.8 off (CPU 18.0: 0.5 of it in the GPU waits and 0.5
   // in the sleep loops)
   CHECK(line.find("a frame: 33.0 ms = 17.0 busy + 1.0 waiting for the GPU + 10.0 for a main frame "
                   "+ 0.2 for the HUD worker + 4.8 off the CPU in no timed wait (CPU 18.0 ms, 1800 "
                   "draw calls, 860 command lists, 2.0 GPU waits)") != std::string::npos);
-  CHECK(line.find("main loop 30.") != std::string::npos);
-  CHECK(line.find("a frame: 33.0 ms = 9.0 CPU + 0.0 render sync + 24.0 off the CPU in no timed "
-                  "wait (0.1 of it in its wait for room in the render thread's queue)") !=
-        std::string::npos);
-  // The next minute is counted on its own, and the disc build has no draw calls.
+  // The main loop: its queue wait is its own share, out of its CPU time (6.0 busy + 3.0 queue), the
+  // vblank wait out of its off time (33 - 9 - 0 - 20 = 4.0).
+  CHECK(line.find("main loop 30.3 frames a second, a frame: 33.0 ms = 6.0 busy + 3.0 yielding for "
+                  "room in the render thread's queue + 0.0 render sync + 20.0 waiting for the "
+                  "vblank + 4.0 off the CPU in no timed wait (CPU 9.0 ms)") != std::string::npos);
+  // The next minute is counted on its own.
   CHECK(m.Frames() == 0);
   CHECK(!m.OnFrame(f, t + 1));
   CHECK(m.OnFrame(f, t + 60));
-  const std::string second = m.Line(t + 60, false);
-  std::printf("%s\n", second.c_str());
-  CHECK(second.rfind("Render thread minute 2: 0.0 fps", 0) == 0 ||
-        second.rfind("Render thread minute 2: ", 0) == 0);
-  CHECK(second.find("draw calls") == std::string::npos);
-  CHECK(second.find("860 command lists") != std::string::npos);
-  // A minute without CPU time says so instead of a busy time.
-  rm::Minute u;
+  const std::string second = m.Line(t + 60);
+  CHECK(second.rfind("Render thread minute 2: 0.0 fps; ", 0) == 0);  // two frames in 60 s
+}
+
+// What the build or the settings do not time is left out or named, never printed as 0.
+void NotTimed() {
+  const rm::Frame f = Typical();
+  rm::Timed disc;
+  disc.draws = false;
+  disc.main_waits = false;
+  const std::string d = OneMinute(f, disc);
+  CHECK(d.find("draw calls") == std::string::npos);
+  CHECK(d.find("860 command lists") != std::string::npos);
+  CHECK(d.find("queue") == std::string::npos && d.find("waiting for the vblank") == std::string::npos);
+  CHECK(d.find("a frame: 33.0 ms = 9.0 CPU + 0.0 render sync + 24.0 off the CPU in no timed wait "
+               "(its vblank wait is in it)") != std::string::npos);
+  // FORZA_GPU_WAIT=spin: no GPU wait time, no busy.
+  rm::Timed spin;
+  spin.gpu = false;
+  const std::string sl = OneMinute(f, spin);
+  const std::string s = sl.substr(0, sl.find("; main loop"));
+  CHECK(s.find("the GPU waits not timed (FORZA_GPU_WAIT=spin)") != std::string::npos);
+  CHECK(s.find("busy +") == std::string::npos && s.find("waiting for the GPU") == std::string::npos);
+  CHECK(s.find("GPU waits)") == std::string::npos);
+  // A GPU wait that yielded past its 200 us phase: busy and off not known.
+  rm::Frame y = f;
+  y.gpu_unknown_ms = 0.4;
+  const std::string u = OneMinute(y);
+  CHECK(u.find("33.0 ms, of it 1.0 waiting for the GPU + 10.0 for a main frame + 0.2 for the HUD "
+               "worker; busy and off not known") != std::string::npos);
+  CHECK(u.find("the GPU waits yielded") != std::string::npos);
+  // The coarse thread clock: the sleeps' CPU not measured, said so.
+  rm::Timed coarse;
+  coarse.sleeps_cpu = false;
+  CHECK(OneMinute(f, coarse).find("the sleeps' CPU not measured: in busy") != std::string::npos);
+  // No CPU time at all.
   rm::Frame g = f;
   g.cpu_known = false;
   g.cpu_ms = 0;
-  u.OnFrame(g, 0);
-  u.OnFrame(g, 61);
-  const std::string unknown = u.Line(61);
-  std::printf("%s\n", unknown.c_str());
-  CHECK(unknown.find("CPU time unknown") != std::string::npos);
-  CHECK(unknown.find("busy") == std::string::npos);
+  const std::string n = OneMinute(g);
+  CHECK(n.find("CPU time unknown") != std::string::npos);
+  CHECK(n.find("busy") == std::string::npos || n.find("busy and off not known") != std::string::npos);
+  CHECK(n.find("busy +") == std::string::npos);
+  CHECK(n.find("of it 3.0 yielding for room in the render thread's queue, 0.0 render sync and 20.0 "
+               "waiting for the vblank") != std::string::npos);
   // No main loop frames in the minute (a load).
-  rm::Minute l;
   rm::Frame h = f;
   h.main_frames = 0;
-  l.OnFrame(h, 0);
-  CHECK(l.Line(60).find("main loop: no frames") != std::string::npos);
+  CHECK(OneMinute(h).find("main loop: no frames") != std::string::npos);
 }
 
-// The CSV row has the header's columns.
+// The sleeps' CPU share is the minute's own once it has a sampled loop, the last minute's before.
+void SleepShareByMinute() {
+  rm::Clock c;
+  CHECK(c.SampleSleep());
+  c.Asleep(1000, 100, true);  // 10%
+  c.Asleep(1000, 0, false);
+  CHECK(c.totals.main_frame_cpu == 200);
+  c.NewMinute();
+  c.Asleep(1000, 0, false);  // the last minute's 10% until this one has a sample
+  CHECK(c.totals.main_frame_cpu == 300);
+  c.Asleep(1000, 20, true);  // 2% this minute
+  c.Asleep(1000, 0, false);
+  CHECK(c.totals.main_frame_cpu == 300 + 20 + 20);
+  // A GPU wait that yielded past its 200 us phase is marked.
+  c.GpuBegin(0);
+  c.GpuPoll(300, 0, false, false);
+  c.Split(400);
+  CHECK(c.totals.gpu == 300 && c.totals.gpu_unknown == 300);
+}
+
+// The CSV row has the header's columns; what is not known or not timed is empty.
 void CsvRow() {
-  rm::Frame f;
+  rm::Frame f = Typical();
   f.ms = 33.3;
-  f.cpu_known = true;
   f.cpu_ms = 10;
   const std::string row = rm::CsvRow(f, 1798478000.5, 12.25);
   const std::string header = rm::kCsvHeader;
   CHECK(Count(row, ',') == Count(header, ','));
   CHECK(row.back() == '\n' && header.back() == '\n');
-  CHECK(row.rfind("1798478000.5000,12.2500,33.300,10.000,", 0) == 0);
+  CHECK(row.rfind("1798478000.5000,12.2500,33.300,10.000,9.000,1.000,0.500,0.000,0.000,10.000,0.500,"
+                  "0.200,", 0) == 0);
+  CHECK(row.find(",2,1800,860,1,33.000,9.000,6.000,3.000,0.000,20.000,4.000\n") != std::string::npos);
   f.cpu_known = false;
   const std::string unknown = rm::CsvRow(f, 1, 2);
   CHECK(Count(unknown, ',') == Count(header, ','));
   CHECK(unknown.rfind("1.0000,2.0000,33.300,,,", 0) == 0);
+  rm::Timed disc;
+  disc.draws = false;
+  disc.main_waits = false;
+  const std::string d = rm::CsvRow(Typical(), 1, 2, disc);
+  CHECK(Count(d, ',') == Count(header, ','));
+  CHECK(d.find(",2,,860,1,33.000,9.000,,,0.000,,\n") != std::string::npos);
 }
 
 }  // namespace
@@ -233,6 +303,8 @@ int main() {
   HudWaits();
   FrameParts();
   MinuteLine();
+  NotTimed();
+  SleepShareByMinute();
   CsvRow();
   std::printf("render meter: all passed\n");
   return 0;

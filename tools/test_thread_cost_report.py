@@ -34,7 +34,8 @@ def row(t, **v):
              hud_wait_ms="0.333",
              off_ms="5.000", gpu_waits="2",
              draw_calls="1800", command_lists="860", main_frames="1", main_ms="33.333",
-             main_cpu_ms="9.000", main_queue_ms="0.100", main_sync_ms="0.000", main_off_ms="24.333")
+             main_cpu_ms="9.000", main_busy_ms="8.900", main_queue_ms="0.100",
+             main_sync_ms="0.000", main_vblank_ms="20.000", main_off_ms="4.333")
     for k, x in v.items():
         r[k] = str(x)
     return ",".join(r[k] for k in HEADER)
@@ -126,8 +127,31 @@ class Report(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("render thread CPU: meter", out)
 
+    def test_cut_last_row_and_cut_proc_line(self):
+        lines = [row(i / 30) for i in range(1, 31)]
+        lines.append(lines[-1][:40])  # the run was stopped mid-row
+        path = self.csv(lines)
+        threads = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        self.files.append(threads.name)
+        for s in range(0, 3):
+            threads.write(json.dumps({"t": 1000 + s, "th": {"11": ["XThread", 0, int(s * 540e6), 0,
+                                                                   0, 0, 0]}}) + "\n")
+        threads.write('{"t": 1003, "th": {"11": ["XThr')  # the sampler stopped mid-line
+        threads.close()
+        code, out = run([path, "--threads", threads.name, "--render-tid", "11", "--check"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("30 frames", out)
+        self.assertIn("checks: all passed", out)
+
+    def test_main_loop_parts(self):
+        path = self.csv([row(i / 30, main_off_ms="5.333") for i in range(1, 31)])
+        code, out = run([path, "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("parts add up: 30 of 30 rows", out)
+
     def test_unknown_cpu(self):
-        path = self.csv([row(i / 30, cpu_ms="", busy_ms="", off_ms="", main_off_ms="")
+        path = self.csv([row(i / 30, cpu_ms="", busy_ms="", off_ms="", main_busy_ms="",
+                             main_off_ms="")
                          for i in range(1, 31)])
         code, out = run([path, "--check"])
         self.assertEqual(code, 0, out)
