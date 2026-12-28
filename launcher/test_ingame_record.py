@@ -2094,6 +2094,24 @@ class RoundSevenTests(RecordBase):
         self.assertEqual(self.cfg.settings["forza_antialiasing"], "game")
         self.assert_agree()
 
+    def test_a_fallback_a_look_writes_is_remembered_too(self):
+        # FSR Native AA at 1440p; the game's Save of Output 720p: the look takes it in and writes Play's Game MSAA
+        # (the pair the launcher holds now). A file written anew later with that pair still holds the fallback.
+        self.cfg.replace_settings({**schema.defaults(), "frame_rate": 60, "resolution": "1440p",
+                                   "forza_antialiasing": "fsr3_native"})
+        self.take_in()
+        self.cfg.save()
+        self.cfg.settings["vsync"] = not self.cfg.settings["vsync"]
+        self.cfg.save()   # (a row the file written anew lacks: every row in it is that Save's)
+        self.game_save(output="720p")
+        self.take_in()
+        self.assertEqual((self.cfg.settings["resolution"], self.rows()["anti_aliasing"]), ("720p", "game"))
+        rows = self.rows()
+        self.file.unlink()
+        self.game_save(**{**{k: rows[k] for k in ingame.RENDER if k in rows}, "resolution_scale": "2"})
+        self.take_in()
+        self.back_to_1440p()
+
     def test_a_fallback_the_launcher_no_longer_writes_is_not_its_own(self):
         # The fallback's Game MSAA at 720p; the file damaged; Resolution preset 1440p in the launcher (FSR Native AA
         # runs there: no fallback now); the game's Save replaces the file with Game MSAA picked there: the player's.
