@@ -48,6 +48,12 @@ void GpuWait() {
   c.GpuBegin(3000);  // the next wait closes it
   CHECK(c.totals.gpu == 400);
   CHECK(c.totals.gpu_blocked == 300);
+  // At most kGpuOnCpu of a wait is on the CPU: a 1 ms wait blocked 0.5 ms counts 0.8 ms off it.
+  rm::Clock k;
+  k.GpuBegin(0);
+  k.GpuPoll(1'000'000, 500'000, true);
+  k.Split(2'000'000);
+  CHECK(k.totals.gpu == 1'000'000 && k.totals.gpu_blocked == 800'000);
   CHECK(c.totals.gpu_fence == 300);
   CHECK(c.totals.gpu_waits == 2);
   // A wait whose loop never polled counts nothing.
@@ -251,6 +257,17 @@ void NotTimed() {
   CHECK(OneMinute(h).find("main loop: no frames") != std::string::npos);
 }
 
+// A queue wait longer than the main loop's CPU time was partly off the CPU: busy stays at 0.
+void QueueOffCpu() {
+  rm::Frame f = Typical();
+  f.main_cpu_ms = 2.0;
+  f.main_queue_ms = 5.0;
+  CHECK(Near(f.MainBusy(), 0.0));
+  CHECK(Near(f.MainOff(), 33.0 - 2.0 - 0.0 - 20.0 - 3.0));
+  CHECK(Near(f.MainBusy() + f.main_queue_ms + f.main_sync_ms + f.main_vblank_ms + f.MainOff(),
+             f.main_ms));
+}
+
 // The sleeps' CPU share is the minute's own once it has a sampled loop, the last minute's before.
 void SleepShareByMinute() {
   rm::Clock c;
@@ -305,6 +322,7 @@ int main() {
   MinuteLine();
   NotTimed();
   SleepShareByMinute();
+  QueueOffCpu();
   CsvRow();
   std::printf("render meter: all passed\n");
   return 0;

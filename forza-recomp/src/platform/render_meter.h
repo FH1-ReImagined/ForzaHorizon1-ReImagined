@@ -17,16 +17,19 @@
 // render_idle.cpp's sleep loops (their wakeups every 50 us: measured on one loop in
 // kSleepSample, which costs two thread CPU time reads, and the others at the same share):
 //   busy = CPU - (the GPU waits' wall clock - their blocked part) - the sleep loops' CPU
-// so busy + the waits + off = frame. A yield in a GPU wait's 20-200 us phase that gave the core away
-// makes busy lower by that much (at most that phase, once a wait). Where a GPU wait yields past that
+// so busy + the waits + off = frame. A wait's part before blocking is counted on the CPU up to
+// kGpuOnCpu (its 20 us spin and yields up to 200 us; past that it sleeps or blocks), the rest of its
+// unblocked time as off the CPU in the wait (the thread taken off its core between polls: on a CPU
+// shared with other load that was 5.6 ms of a 33 ms frame). A yield in that phase that gave the core
+// away still makes busy lower by that much (at most that phase, once a wait). Where a GPU wait yields past that
 // phase (Windows with gpu_wait_blocking off, or without a high-resolution timer) its split is not
 // known, and the line says so instead of printing busy and off. The render loop's passes with
 // nothing to draw (their jobs, their spin and yields before render_idle.cpp sleeps) are busy.
 //
 // The main loop's frame (one call of its frame time function to the next) splits the same way:
 //   frame = busy + its queue wait + render sync + its vblank wait + off
-// where the queue wait (yields for room in the render thread's queue) is taken to be on the CPU
-// (a yield returns at once while a core is free) and busy is its CPU time less that. Its vblank
+// where the queue wait (yields for room in the render thread's queue) is taken to be on the CPU up
+// to its CPU time (a yield returns at once while a core is free) and busy is its CPU time less that. Its vblank
 // wait and its queue wait are hooked in the Title Update 4 build only.
 #pragma once
 
@@ -54,6 +57,8 @@ struct Totals {
 class Clock {
  public:
   Totals totals;
+  // The most of a GPU wait counted on the CPU: gpu_wait.cpp's kYield (the spin and the yields).
+  static constexpr int64_t kGpuOnCpu = 200'000;
 
   // D3D's wait for the GPU starts (sub_829F03B0).
   void GpuBegin(int64_t now) {
@@ -122,7 +127,9 @@ class Clock {
     if (!gpu_polled_) return;  // the point had passed: no wait
     const int64_t d = gpu_end_ - gpu_start_;
     totals.gpu += d;
-    totals.gpu_blocked += std::min(gpu_blocked_, d);
+    // At most kGpuOnCpu of it on the CPU; the rest of the unblocked time off it.
+    const int64_t blocked = std::min(gpu_blocked_, d);
+    totals.gpu_blocked += std::max(blocked, d - kGpuOnCpu);
     if (gpu_unknown_) totals.gpu_unknown += d;
     if (gpu_fence_) totals.gpu_fence += d;
     ++totals.gpu_waits;
@@ -181,8 +188,12 @@ struct Frame {
   double Busy() const { return cpu_ms - (gpu_ms - gpu_blocked_ms) - main_frame_cpu_ms; }
   // Neither on a CPU nor in a timed wait's blocked part.
   double Off() const { return ms - cpu_ms - Blocked(); }
-  double MainBusy() const { return main_cpu_ms - main_queue_ms; }
-  double MainOff() const { return main_ms - main_cpu_ms - main_sync_ms - main_vblank_ms; }
+  // The queue wait on the CPU: all of it, up to the CPU time.
+  double MainQueueCpu() const { return std::min(main_queue_ms, std::max(main_cpu_ms, 0.0)); }
+  double MainBusy() const { return main_cpu_ms - MainQueueCpu(); }
+  double MainOff() const {
+    return main_ms - main_cpu_ms - main_sync_ms - main_vblank_ms - (main_queue_ms - MainQueueCpu());
+  }
 };
 
 inline double Ms(int64_t ns) { return double(ns) * 1e-6; }
