@@ -32,6 +32,23 @@ SAMPLE_XPL = bytes.fromhex(
     "00000000000000000000000000000000")
 
 
+# Synthetic single-entry files from ReIGlue's driver_cache_file::Write. Same name
+# and size, one bit of the pipeline cache UUID differs along with the checksums.
+VKPC_PREFIX = "4D5309C9-000010DE-000028A0-"
+VKPC_NAME = VKPC_PREFIX + "90204000-2026022820261018.vkpc"
+VKPC = bytes.fromhex(
+    "464831564b50430003000000de100000a0280000004020901810262028022620"
+    "000102030405060708090a0b0c0d0e0f01000000000000007e8b4735dffaab3b"
+    "01000000000000002100000021000000dd6df2ed9c90d1e62000000001000000"
+    "de100000a0280000000102030405060708090a0b0c0d0e0fa6")
+VKPC_EMPTY = VKPC[:48] + bytes.fromhex("00000000000000009fd53640e8c1a65a")  # Write with no entries
+VKPC_OTHER = bytes.fromhex(
+    "464831564b50430003000000de100000a0280000004020901810262028022620"
+    "000102030405060708090a0b0c0d0e8f0100000000000000fe81cce7144c8186"
+    "010000000000000021000000210000005d956b7883998ebd2000000001000000"
+    "de100000a0280000000102030405060708090a0b0c0d0e8fa6")
+
+
 def blob(magic, ucode):
     """A D3D shader blob as the game files hold it (fxobj_shaders.find_blobs)."""
     vsize = 0x24 + 8
@@ -210,6 +227,45 @@ class RunGameTests(unittest.TestCase):
         self.assertEqual(result["translated"], 1489)
         self.assertTrue(seen and seen[-1][1] == 32 and seen[-1][2] == 1)
 
+    def test_prebuild_records_the_vulkan_device_actually_opened(self):
+        from forza_launcher import game
+        intel = "[i] Vulkan device in use: 0: Intel (vendor 0x8086, device 0x46A6, integrated, API 1.3.0)\n"
+        nvidia = "[i] Vulkan device in use: 1: NVIDIA (vendor 0x10DE, device 0x28A0, discrete, API 1.3.0)\n"
+        for startup, expected in ((nvidia, "stale"), ("", "done"), (intel + nvidia, "done")):
+            with self.subTest(startup=startup), tempfile.TemporaryDirectory() as tmp:
+                # The requested device can fail. Only this run's final selection counts.
+                plan = plan_in(tmp, "--vulkan_device=0", "--gpu_vendor=nvidia",
+                               "--vulkan_store_pipeline_cache=true", "--fh1_scene_720p_native_hud=true")
+                log = game.log_path_of(plan)
+                log.write_text(intel, encoding="utf-8")
+                for store in shader_prebuild.vulkan_stores(plan):
+                    local = store.parent.parent / "local"
+                    local.mkdir(parents=True)
+                    (local / "4D5309C9-00008086-000046A6-00013402-2026022820261018.vkpc").write_bytes(b"Intel")
+                    selected = local / "4D5309C9-000010DE-000028A0-90204000-2026022820261018.vkpc"
+                    selected.write_bytes(b"NVIDIA")
+
+                def start(*args, **kwargs):
+                    with log.open("a", encoding="utf-8") as f:
+                        f.write(startup + "Initializing shader storage\nSHADER_PREBUILD: complete, exiting\n")
+                    return SimpleNamespace(poll=lambda: 0, returncode=0)
+
+                with mock.patch.object(game, "rotate_log", return_value=False), \
+                        mock.patch.object(game, "clean_shm"), mock.patch("subprocess.Popen", start):
+                    result = shader_prebuild.run_game(plan)
+                shader_prebuild.write_stamp(plan, result, {})
+                self.assertEqual(len(shader_prebuild.read_stamp(plan)["driver"]), 4)  # still readable by old launchers
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                selected.unlink()  # NVIDIA scene lost, Intel scene and both UI files still present
+                self.assertEqual(shader_prebuild.status(plan)[0], expected)
+                # A different request can select a different GPU. Preserve the
+                # old file check until a prebuild confirms the new selection.
+                plan.argv.append("--vulkan_device=2")
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                plan.argv.pop()
+                plan.argv.append("--gpu_vendor=intel")
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
     def test_exit_without_the_done_line_fails(self):
         with self.assertRaises(shader_prebuild.PrebuildError):
             self.run_fake("fail")
@@ -353,6 +409,333 @@ class OfferAgainTests(unittest.TestCase):
             self.stamp(plan)
             self.assertEqual(shader_prebuild.status(plan)[0], "done")
         self.assertIn("updated", shader_prebuild.status(plan)[1])
+
+    def test_vulkan_stamp_uses_the_settings_that_select_the_store(self):
+        plan = plan_in(self.tmp)
+        self.stamp(plan)
+        plan.toml_text = 'render_target_path_vulkan = "fsi"'
+        self.assertEqual(shader_prebuild.vulkan_stores(plan)[0].name, "4D5309C9.fsi.vk.xpso")
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        self.stamp(plan)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        # A command-line override still wins. Moving the same setting does not change the store.
+        plan.toml_text = 'render_target_path_vulkan = "fbo"'
+        plan.argv += ["--render_target_path_vulkan=fsi"]
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.toml_text += "\nresolution_scale = 2"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.toml_text = "frame_rate = 60"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_vulkan_store_overrides_match_the_game(self):
+        plan = plan_in(self.tmp)
+        plan.toml_text = '[fh1]\nscene_720p_native_hud = true\nnative_scene_scale = 2'
+        self.stamp(plan)
+        with mock.patch.dict(os.environ, REX_FH1_NATIVE_SCENE_SCALE="1"):
+            self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+            plan.unset.append("REX_FH1_NATIVE_SCENE_SCALE")
+            self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.env["REX_FH1_NATIVE_SCENE_SCALE"] = "1"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        self.assertIn("fh1-live-v1-2560x1440-1x1", shader_prebuild.vulkan_stores(plan)[0].parts)
+        plan.argv.append("--fh1_native_scene_scale=2")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.assertIn("fh1-live-v1-2560x1440-2x2", shader_prebuild.vulkan_stores(plan)[0].parts)
+        plan.env["REX_FH1_SCENE_720P_NATIVE_HUD"] = "1"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.assertEqual(len(shader_prebuild.vulkan_stores(plan)), 2)
+
+    def test_an_unused_partition_cannot_hide_a_driver_change(self):
+        plan = plan_in(self.tmp)
+        root = shader_prebuild.cache_root(plan)
+        name = "4D5309C9-000010DE-00002684-00001111-2026022820261018.vkpc"
+        active = root / "shaders" / "local" / name
+        other = root / "fh1-live-v1-2560x1440-2x2" / "ui" / "shaders" / "local" / name
+        for file in (active, other):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"fixture")
+        self.stamp(plan, vkpc=False)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        # The SDK only replaces the previous driver's files in the store it opened.
+        active.rename(active.with_name(name.replace("00001111", "00002222")))
+        self.assertEqual(shader_prebuild.status(plan), ("stale", "Your graphics driver changed since the last prebuild."))
+        self.assertEqual(other.read_bytes(), b"fixture")
+        # The inverse case: prebuild for the split size, then the main store changes.
+        plan.argv += ["--fh1_scene_720p_native_hud=true", "--fh1_native_scene_scale=2"]
+        self.stamp(plan, vkpc=False)
+        active.with_name(name.replace("00001111", "00002222")).rename(active)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.stamp(plan, vkpc=False)
+        other.rename(other.with_name(name.replace("00001111", "00002222")))
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_legacy_vulkan_store_defaults(self):
+        plan = plan_in(self.tmp)
+        self.stamp(plan)
+        # Older launchers recorded only command-line settings. Explicit defaults
+        # in the plan still select the same cache as the empty record.
+        plan.toml_text = 'gpu_backend = "vulkan"\nresolution_scale = 1\n[fh1]\nupscaler = "off"'
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.env["REX_RESOLUTION_SCALE"] = "2"
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.argv.append("--resolution_scale=1")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        self.stamp(plan_in(self.tmp, "--resolution_scale=1"))
+        self.assertEqual(shader_prebuild.status(plan_in(self.tmp))[0], "done")
+
+    def test_prebuild_backend_and_pack_overrides(self):
+        plan = plan_in(self.tmp)
+        plan.toml_text = '[vulkan]\nshader_pack = false'
+        self.stamp(plan)
+        plan.toml_text = ""
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.env["REX_VULKAN_SHADER_PACK"] = "false"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.append("--vulkan_shader_pack=true")
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.env["REX_GPU_BACKEND"] = "d3d12"
+        self.assertEqual(shader_prebuild.backend(plan), "d3d12")
+        plan.argv.append("--gpu_backend=vulkan")
+        self.assertEqual(shader_prebuild.backend(plan), "vulkan")
+
+    def test_late_vulkan_flags_match_the_plugin(self):
+        plan = plan_in(self.tmp, "--resolution_scale=2", "--fh1_scene_720p_native_hud")
+        # The GPU plugin registers after command-line parsing. A bare flag
+        # means true even before a positional value. The last override wins.
+        self.assertEqual(len(shader_prebuild.vulkan_stores(plan)), 2)
+        plan.argv += ["--no-vulkan_shader_pack", "--vulkan_shader_pack", "false"]
+        self.assertTrue(shader_prebuild.shader_pack_on(plan))
+        plan.argv.append("--no-vulkan_shader_pack")
+        self.assertFalse(shader_prebuild.shader_pack_on(plan))
+        self.stamp(plan)
+        stamp = shader_prebuild.read_stamp(plan)
+        stamp["stores"]["fh1_scene_720p_native_hud"] = "1"  # old raw command-line value
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.append("--fh1_scene_720p_native_hud=TRUE")   # late flags are case-sensitive
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_split_stamp_checks_each_recorded_store(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--resolution_scale=2")
+        root = shader_prebuild.cache_root(plan)
+        split = root / "fh1-live-v1-2560x1440-1x1"
+        driver = Path("shaders/local/4D5309C9-000010DE-00002684-00001111-2026022820261018.vkpc")
+        pack = Path("shaders/translated/4D5309C9.0000000000000001.vk.xspv")
+        for folder in (root, split / "ui", split / "scene"):
+            for path in (folder / driver, folder / pack):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"fixture")
+        self.stamp(plan, vkpc=False)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        # Identically named UI and main files cannot replace the scene's.
+        (split / "scene" / driver).unlink()
+        self.assertIn("driver", shader_prebuild.status(plan)[1])
+        (split / "scene" / driver).write_bytes(b"fixture")
+        (split / "scene" / pack).unlink()
+        self.assertIn("deleted", shader_prebuild.status(plan)[1])
+        self.stamp(plan, vkpc=False)   # only the UI wrote a pack this time
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        (split / "ui" / pack).unlink()
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_changed_vulkan_index_needs_confirmation_from_play(self):
+        from forza_launcher import game
+        plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true", "--vulkan_device=0")
+        local = shader_prebuild.cache_root(plan) / "shaders" / "local"
+        local.mkdir(parents=True)
+        intel = "4D5309C9-00008086-000046A6-"
+        (local / (intel + "00013402-2026022820261018.vkpc")).write_bytes(b"Intel")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": intel}, {})
+        plan.argv[-1] = "--vulkan_device=1"
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        log = game.log_path_of(plan)
+        nvidia = "Vulkan device in use: 1: NVIDIA (vendor 0x10DE, device 0x28A0, discrete, API 1.3.0)\n"
+        for text in ("", nvidia * 2, nvidia.replace("use: 1", "use: 0"),
+                     "Vulkan device chosen by the creation hook (OpenXR runtime): NVIDIA\n" + nvidia):
+            log.write_text(text)
+            self.assertIsNone(shader_prebuild.vulkan_play(plan))
+        log.write_text(nvidia)
+        play = shader_prebuild.vulkan_play(plan)
+        self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "stale")
+        plan.argv[-1] = "--vulkan_device=2"
+        self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
+        plan.argv[-1] = "--vulkan_device=1"
+        # A replacement stamp invalidates the observation, even at the same path.
+        with (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).open("a") as f:
+            f.write("\n")
+        self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
+
+    def test_relaunch_confirms_the_request_at_restart_even_if_toml_changes_again(self):
+        from forza_launcher import game
+        fake = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
+        plan = game.LaunchPlan(None, fake.cwd, fake.argv, {}, [], fake.cwd / "forza.toml", "vulkan_device = 1\n")
+        shader_prebuild.write_stamp(plan, {}, {})
+        session = game.Session(plan, log=lambda line: None)
+        log = game.log_path_of(plan)
+        selected = "Vulkan device in use: {}: NVIDIA (vendor 0x10DE, device 0x28A0, discrete, API 1.3.0)\n"
+        plan.toml_path.write_text("vulkan_device = 2\n")
+        with mock.patch.object(game.subprocess, "Popen"):
+            self.assertTrue(session.relaunch())
+        plan.toml_path.write_text(plan.toml_text)   # changed again after the second process started
+        log.write_text(selected.format(1))         # fallback to the original index
+        self.assertIsNone(shader_prebuild.vulkan_play(plan))
+        log.write_text(selected.format(2))
+        play = shader_prebuild.vulkan_play(plan)
+        self.assertEqual(play[2]["vulkan_device"], "2")
+        self.assertEqual(plan.toml_text, "vulkan_device = 1\n")
+        # Another restart cannot use either earlier request when the file is unavailable.
+        plan.toml_path.unlink()
+        with mock.patch.object(game.subprocess, "Popen"):
+            self.assertTrue(session.relaunch())
+        log.write_text(selected.format(2))
+        self.assertIsNone(shader_prebuild.vulkan_play(plan))
+
+    def test_last_play_checks_the_new_card_in_each_store_without_reusing_the_old_uuid(self):
+        from forza_launcher import game
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true",
+                       "--vulkan_device=1")
+        for store in shader_prebuild.vulkan_stores(plan):
+            local = store.parent.parent / "local"
+            local.mkdir(parents=True)
+            (local / VKPC_NAME).write_bytes(VKPC)
+            intel = local / "4D5309C9-00008086-000046A6-00013402-2026022820261018.vkpc"
+            intel.write_bytes(b"Intel")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+        plan.argv[-1] = "--vulkan_device=0"
+        game.log_path_of(plan).write_text("Vulkan device in use: 0: Intel (vendor 0x8086, device 0x46A6, integrated)\n")
+        play = shader_prebuild.vulkan_play(plan)
+        with mock.patch.object(shader_prebuild, "_driver_uuid", side_effect=AssertionError):
+            self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "done")
+            intel.unlink()  # The scene lost Intel. Both UI files and NVIDIA's scene remain.
+            self.assertEqual(shader_prebuild.status(plan, last_play=play)[0], "stale")
+
+    def test_driver_uuid_change_at_the_same_path(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true")
+        for store in shader_prebuild.vulkan_stores(plan):
+            local = store.parent.parent / "local"
+            local.mkdir(parents=True)
+            (local / VKPC_NAME).write_bytes(VKPC)
+            other = local / VKPC_NAME.replace("000028A0", "000028A1")
+            other.write_bytes(b"another GPU")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        (local / VKPC_NAME).write_bytes(VKPC_OTHER)  # scene only, UI still matches
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        plan.argv.append("--vulkan_device=2")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.pop()
+        plan.argv.append("--vulkan_store_pipeline_cache=false")
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        plan.argv.pop()
+        stamp = shader_prebuild.read_stamp(plan)
+        del stamp["driver_device"]["uuids"]  # prebuild recorded only the device
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_prebuilt_scene_cache_replaced_by_an_empty_cache(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--vulkan_store_pipeline_cache=true")
+        for store in shader_prebuild.vulkan_stores(plan):
+            local = store.parent.parent / "local"
+            local.mkdir(parents=True)
+            scene = local / VKPC_NAME
+            scene.write_bytes(VKPC)
+        result = {"driver_prefix": VKPC_PREFIX}
+        shader_prebuild.write_stamp(plan, result, {})
+        # A failed rerun leaves the previous stamp. The SDK can replace a damaged
+        # file with a valid zero-entry cache for the same device and UUID.
+        scene.unlink()
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        scene.write_bytes(VKPC_EMPTY)
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        scene.write_bytes(VKPC)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_empty_driver_cache_needs_a_previous_nonempty_record(self):
+        plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
+        local = shader_prebuild.cache_root(plan) / "shaders" / "local"
+        local.mkdir(parents=True)
+        path = local / VKPC_NAME
+        path.write_bytes(VKPC)
+        result = {"driver_prefix": VKPC_PREFIX}
+        shader_prebuild.write_stamp(plan, result, {})
+        stamp = shader_prebuild.read_stamp(plan)
+        stamp["driver_device"].pop("populated", None)  # a launcher that recorded only UUIDs
+        (shader_prebuild.prebuild_dir(plan) / shader_prebuild.STAMP_NAME).write_text(json.dumps(stamp))
+        path.write_bytes(VKPC_EMPTY)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        shader_prebuild.write_stamp(plan, result, {})  # successful prebuild with no entries
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        path.write_bytes(VKPC_OTHER)
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_driver_uuid_requires_two_recognized_headers(self):
+        plan = plan_in(self.tmp, "--vulkan_store_pipeline_cache=true")
+        local = shader_prebuild.cache_root(plan) / "shaders" / "local"
+        local.mkdir(parents=True)
+        path = local / VKPC_NAME
+        path.write_bytes(VKPC)
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+
+        # Rechecksummed headers for the previous and an unknown version.
+        def version(number, checksum):
+            return (VKPC_OTHER[:8] + struct.pack("<I", number) + VKPC_OTHER[12:56]
+                    + bytes.fromhex(checksum) + VKPC_OTHER[64:])
+
+        for data in (VKPC_OTHER[:63], VKPC_OTHER[:56] + VKPC[56:], version(4, "ed29aed42e9f73c0")):
+            path.write_bytes(data)
+            self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        path.write_bytes(version(2, "ab006c58b03b7015"))
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+        path.write_bytes(b"unknown")
+        shader_prebuild.write_stamp(plan, {"driver_prefix": VKPC_PREFIX}, {})
+        path.write_bytes(VKPC_OTHER)
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+
+    def test_disabled_driver_cache_ignores_leftovers(self):
+        for args in ((), ("--fh1_scene_720p_native_hud=true", "--resolution_scale=2")):
+            with self.subTest(args=args):
+                plan = plan_in(self.tmp, *args)
+                self.stamp(plan)   # an older stamp listed the main file even when disabled
+                old, = shader_prebuild.read_stamp(plan)["driver"]
+                plan.toml_text = "vulkan_store_pipeline_cache = false"
+                (shader_prebuild.cache_root(plan) / old).unlink()
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                self.stamp(plan)
+                self.assertEqual(shader_prebuild.read_stamp(plan)["driver"], [])
+
+    def test_unknown_store_or_native_fallback_keeps_the_legacy_check(self):
+        for mode in ("new_mode", "quality"):
+            with self.subTest(mode=mode):
+                plan = plan_in(self.tmp, "--fh1_upscaler=" + mode)
+                self.stamp(plan)   # the SDK can fall back to native rendering
+                old, = shader_prebuild.read_stamp(plan)["driver"]
+                self.assertEqual(shader_prebuild.status(plan)[0], "done")
+                (shader_prebuild.cache_root(plan) / old).unlink()
+                self.assertEqual(shader_prebuild.status(plan)[0], "stale")
+
+    def test_current_4k_store_is_checked_even_with_eight_earlier_sizes(self):
+        plan = plan_in(self.tmp, "--fh1_scene_720p_native_hud=true", "--fh1_native_scene_scale=3",
+                       "--fh1_output_width=3840", "--fh1_output_height=2160")
+        root = shader_prebuild.cache_root(plan)
+        for size in ("1920x1080", "2560x1440", "3840x2160"):
+            for scale in (1, 2, 3):
+                for part in ("scene", "ui"):
+                    folder = root / f"fh1-live-v1-{size}-{scale}x{scale}" / part / "shaders"
+                    (folder / "local").mkdir(parents=True)
+                    (folder / "translated").mkdir()
+        # Both 4K folders sort beyond the launcher's fallback scan of sixteen folders.
+        active = root / "fh1-live-v1-3840x2160-3x3" / "ui" / "shaders"
+        driver = active / "local" / "4D5309C9-000010DE-00002684-00001111-2026022820261018.vkpc"
+        pack = active / "translated" / "4D5309C9.0000000000000001.vk.xspv"
+        for path in (driver, pack):
+            path.write_bytes(b"fixture")
+        self.stamp(plan, vkpc=False)
+        stamp = shader_prebuild.read_stamp(plan)
+        self.assertEqual(stamp["driver"], [str(driver.relative_to(root))])
+        self.assertEqual(stamp["packs"], [str(pack.relative_to(root))])
+        self.assertEqual(shader_prebuild.status(plan)[0], "done")
+        pack.unlink()
+        self.assertEqual(shader_prebuild.status(plan)[0], "stale")
 
     def test_shader_pack(self):
         """The pack the prebuild wrote (ReIGlue 0600): gone, or the setting turned on since, offers it again."""

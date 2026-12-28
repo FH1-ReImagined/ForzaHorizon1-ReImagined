@@ -65,8 +65,10 @@ class CardStateTests(unittest.TestCase):
             with mock.patch("forza_launcher.shader_prebuild.status_plan", return_value="plan"), \
                     mock.patch("forza_launcher.shader_prebuild.build_problem", return_value="problem"), \
                     mock.patch("forza_launcher.shader_prebuild.status", return_value=("done", "x")) as status:
-                self.assertEqual(shader_prebuild.card_state(self.cfg(intel), "game"), ("done", "x"))
-            status.assert_called_once_with("plan", "problem", vendor="nvidia", recommend_first=intel)
+                cfg = self.cfg(intel)
+                self.assertEqual(shader_prebuild.card_state(cfg, "game"), ("done", "x"))
+            status.assert_called_once_with("plan", "problem", vendor="nvidia", recommend_first=intel,
+                                           last_play=cfg.last_vulkan_play)
 
     def test_a_refused_plan_is_said_not_raised(self):
         with mock.patch("forza_launcher.shader_prebuild.status_plan", side_effect=RuntimeError("no such value")):
