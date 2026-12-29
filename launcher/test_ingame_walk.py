@@ -329,6 +329,12 @@ class World:
         # (a pair no start on Vulkan applies, ReGPU's FSR 1, is held: it brings no Output along)
         pair_held = str(rows.get("upscaler") or "").startswith("fsr1_")
         pair_news = any(row in rows and not unchanged(row) for row in pair) and not own_pair and not pair_held
+        if "output" in rows and not pair_news and unchanged("output"):
+            # Output as the launcher last saw it, with a pair that brings none (held, or the launcher's own): an
+            # earlier Save's pair that brought it, not looked at yet, is gone from the file, and so is its Output
+            for key in ("resolution", "fsr3_output_resolution"):
+                if self.ledger.get(key, (None, None, None))[0] == "G" and self.ledger[key][2] == "output":
+                    self.ledger[key] = ("G", self.cfg.settings.get(key), "output")
         for row, value in rows.items():
             with_pair = row == "output" and pair_news   # stored with a changed pair: the next start runs it
             if old.get(row) == value and not with_pair:
