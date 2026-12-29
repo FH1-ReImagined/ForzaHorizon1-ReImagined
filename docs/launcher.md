@@ -626,6 +626,7 @@ still updates itself from them.
   `--accept-microsoft-license`. With Visual Studio 2022 and its C++ tools installed, nothing is downloaded.
 - Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
   `recompdata/game` (`keeps_copy`).
+- `opens` is "launcher": Play opens the launcher window, not the game itself.
 - Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
   copy's data folder. Its first start is a new profile's: the graphics card's preset and the settings recommended
   for the PC, then "Online features" (Classic offline or ReImagined online) before anything goes online. Not when
@@ -633,6 +634,8 @@ still updates itself from them.
   those stay as they are (step 10).
 - Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
   up after each session and can sync it to your RecompLauncher account.
+- `system`: what the PC needs, as under "Requirements" in the README, with 18 GB of disk when the build tools are
+  downloaded.
 
 **Your online identity is not in it.** `live_identity.txt` (your driver: XUID, gamertag and signing key) stays where
 the game writes it, `Documents\forza\4D5309C9` on Windows and `~/.local/share/forza/4D5309C9` on Linux, outside the
