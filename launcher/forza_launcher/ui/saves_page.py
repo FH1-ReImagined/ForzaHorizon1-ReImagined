@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLab
                                QMessageBox, QProgressBar, QPushButton, QSpinBox,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import catalog_import, paths, save_editor, saves
+from .. import catalog_import, fm4_ids, paths, save_editor, saves
 from ..fetch import Cancelled
 from ..installer import InstallError
 from .pages import open_folder, scroll_page
@@ -403,7 +403,7 @@ class SavesPage(QWidget):
                 saves.recover(profile)
             # the FM4 circuits' states out of the profile before it overflows (#850)
             try:
-                return save_editor.trim_circuit_states(
+                trim = save_editor.trim_circuit_states(
                     self.cfg, profile, getattr(plan, 'fm4_track', '') or '', task.cancelled,
                     self._copy_progress(task), keep_automatic=keep, owner=owner,
                     overrides=overrides)
@@ -411,9 +411,20 @@ class SavesPage(QWidget):
                 raise
             except (saves.SaveError, OSError, ValueError, struct.error) as exc:
                 paths.log_error('check the save profile before the start', exc)
-                return None
+                trim = None
+            # FM4 cars of an older import under ids the id table changed (#925): asked about below.
+            # A best-effort check: any error is logged and the game starts (#925 review).
+            try:
+                ids = fm4_ids.pending(self.cfg, profile, task.cancelled)
+            except saves.Cancelled:
+                raise
+            except Exception as exc:
+                paths.log_error('check the garage for FM4 car ids before the start', exc)
+                ids = None
+            return trim, ids
 
-        def complete(trim):
+        def complete(result):
+            trim, ids = result
             note = trim.note() if trim is not None else ''
             # the game stops on such a save: say so before it starts, not under its window (#1049)
             if trim is not None and trim.warning and not self._play_refused_save(note):
@@ -425,7 +436,70 @@ class SavesPage(QWidget):
             if note:  # before the start, so a start error still shows over it
                 self.message.setText(note)
                 self.window.play.show_message(note, True, keep=True)
+            if ids is not None and not ids.changed():
+                self._tell_fm4_ids_left(profile, ids, launch)
+                return
+            if ids is not None:
+                self._ask_fm4_ids(profile, ids, launch, failed)
+                return
             launch()
 
         self._run('Backing up saves…' if automatic else 'Checking saves…', prepare, complete,
                   abort_on_cancel=True, failed=failed)
+
+    def _remember_fm4_ids_shown(self, profile):
+        try:
+            fm4_ids.tell(self.cfg, profile)
+        except OSError as exc:  # only means the list is shown again next time
+            paths.log_error('remember the FM4 cars left on their old ids', exc)
+
+    def _tell_fm4_ids_left(self, profile, found, launch):
+        """Before Play: nothing would change, but cars stay on their old ids (#925 review). Shown
+        once per profile and import, then the game starts."""
+        box = QMessageBox(self)
+        box.setWindowTitle('FM4 cars left on their old ids')
+        box.setText(found.left_aside())
+        box.addButton('OK', QMessageBox.AcceptRole)
+        box.exec()
+        self._remember_fm4_ids_shown(profile)
+        launch()
+
+    def _ask_fm4_ids(self, profile, found, launch, start_failed=None):
+        """Before Play: move the save's FM4 cars to their new ids (#925), or Not now (not asked
+        again for this profile until FM4 cars are imported again). A Move that fails or is
+        cancelled leaves the save as it was and does not start the game: the player sees why, and
+        the next Play asks again (Not now starts without moving); start_failed(message) as
+        before_launch's failed."""
+        ask = QMessageBox(self)
+        ask.setWindowTitle('Move FM4 cars to their new ids')
+        ask.setText(found.question())
+        move = ask.addButton('Move', QMessageBox.AcceptRole)
+        ask.addButton('Not now', QMessageBox.RejectRole)
+        ask.exec()
+        if ask.clickedButton() is not move:
+            try:
+                fm4_ids.decline(self.cfg, profile)
+            except OSError as exc:  # only means the player is asked again next time
+                paths.log_error('remember Not now for moving FM4 car ids', exc)
+            launch()
+            return
+
+        def moved(result):
+            if result is not None and result.skipped:  # the question listed them
+                self._remember_fm4_ids_shown(profile)
+            note = result.note() if result is not None else ''
+            if note:
+                self.message.setText(note)
+                self.window.play.show_message(note, False, keep=True)
+            launch()
+
+        def failed(message):
+            note = (f'{message} The save was not changed and the game was not started. Press Play '
+                    'again to try once more, or choose Not now to start without moving.')
+            self.message.setText(note)
+            self.window.play.show_message(note, True, keep=True)
+            if start_failed is not None:  # the start did not happen (#1092)
+                start_failed(message)
+
+        self._run('Moving FM4 cars…', lambda t: fm4_ids.move(self.cfg, profile, t.cancelled,
+                  self._copy_progress(t)), moved, abort_on_cancel=True, failed=failed)

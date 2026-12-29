@@ -204,7 +204,17 @@ class TwinConverter(FakeConverter):
         return super().candidates() + [(1365, "NIS_Leaf_11", "an electric car without an engine row")]
 
     def twins(self):
-        return {1365: (51365, "NIS_5_Leaf_11", None)}
+        return {1365: (56365, "NIS_5_Leaf_11")}
+
+
+class RallyConverter(FakeConverter):
+    """#924: the tool's report says what rally parts it added (with or without the Rally Expansion)."""
+    rally = {"tires": 1, "suspension": 1, "gearbox": 1, "cars": 1}
+
+    def run(self, ids, progress=None, cancelled=lambda: False):
+        report = super().run(ids, progress, cancelled)
+        report["rally"] = self.rally
+        return report
 
 
 class _Setup:
@@ -237,9 +247,53 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
     def test_a_traffic_cars_fm4_car_left_out_is_named(self):
         """#841: the import passed over FH1's traffic cars' FM4 cars in silence."""
         msg = fm4cars.build(self.cfg, self.disc1, None, converter=TwinConverter)
+        self.assertIn("Added 1 Forza Motorsport 4 car(s)", msg)
         self.assertIn("2 could not be converted", msg)
+        self.assertIn("NIS_Leaf_11: an electric car without an engine row", msg)
+        self.assertEqual(msg.count("NIS_Leaf_11"), 1)
         self.assertEqual(FakeConverter.runs, [[1119]])
         self.assertIn("NIS_Leaf_11: an electric car without an engine row", fm4cars.status(self.cfg)["skipped"])
+
+    def test_only_the_leaf_reports_its_missing_engine_and_keeps_the_previous_import(self):
+        """Use the converter's own candidate check and id table (#841, #925)."""
+        import sqlite3
+        self.build()
+        before = fm4cars.status(self.cfg)
+        fh1 = Path(self.cfg.game_files()) / "media/db/gamedb.slt"
+        fh1.parent.mkdir(parents=True)
+        fh1.touch()
+        db = sqlite3.connect(self.disc1 / "Media/db/gamedb.slt")
+        try:
+            db.executescript("""
+                CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, MediaName TEXT, MakeID INT);
+                INSERT INTO Data_Car VALUES (1365, 'NIS_Leaf_11', 1);
+                CREATE TABLE List_UpgradeMotor (Ordinal INT);
+                INSERT INTO List_UpgradeMotor VALUES (1365);
+                CREATE TABLE List_UpgradeEngine (Ordinal INT, EngineID INT);
+            """)
+        finally:
+            db.close()
+        model = self.disc1 / "Media/cars/NIS_Leaf_11.zip"
+        model.parent.mkdir()
+        model.write_bytes(zip_bytes({"nis_leaf_11.carbin": b"car"}))
+        with self.assertRaisesRegex(fm4cars.Fm4Error, "NIS_Leaf_11.*without an engine row"):
+            fm4cars.build(self.cfg, self.disc1)
+        self.assertEqual(fm4cars.status(self.cfg), before)
+        self.assertEqual(mod_folders(self.cfg), [fm4cars.MOD])
+
+    def test_the_message_names_the_rally_parts(self):
+        """#924: the player is told how many cars have rally parts; they come with or without FH1's
+        Rally Expansion, so nothing tells the player to import again for them."""
+        msg = fm4cars.build(self.cfg, self.disc1, None, converter=RallyConverter)
+        self.assertIn("1 of the added cars have rally parts.", msg)
+        self.assertNotIn("Rally Expansion", msg)
+        self.assertEqual(fm4cars.status(self.cfg)["rally"]["cars"], 1)
+        self.assertNotIn("rally parts", self.build())  # a report without the key (an older tool): nothing said
+
+    def test_no_rally_parts_says_nothing(self):
+        """#924: an import of only electric or hybrid cars has no rally parts; it says nothing of them."""
+        none = type("NoRally", (RallyConverter,), {"rally": {"tires": 0, "suspension": 0, "gearbox": 0, "cars": 0}})
+        self.assertNotIn("rally parts", fm4cars.build(self.cfg, self.disc1, None, converter=none))
 
     def test_publishes_the_mod_enabled_last_and_removes_it(self):
         msg = self.build()
@@ -686,6 +740,7 @@ class Fm4ImportTests(_Setup, unittest.TestCase):
         import json
         self.build()
         self.assertEqual(fm4cars.status(self.cfg)["hull"], 2)  # a new import's hulls face forward
+        self.assertEqual(fm4cars.status(self.cfg)["ids"], 1)  # made with the id table (#925)
         self.assertFalse(fm4cars.mirrored_hull(self.cfg))
         self.assertIsNone(fm4cars.hull_notice(self.cfg, log=lambda m: None))
         marker = mods.mods_dir(self.cfg) / fm4cars.MOD / fm4cars.MARKER

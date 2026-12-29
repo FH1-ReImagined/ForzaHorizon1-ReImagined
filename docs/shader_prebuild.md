@@ -602,16 +602,35 @@ game must be built. This is the Vulkan step; Direct3D 12 has its own ([below](#d
    pack only when its own build wrote it for its exact configuration. Advanced > *Keep
    translated shaders* (`vulkan_shader_pack`) off: no pack.
 4. Write a stamp (`launcher.json` beside the files): launcher version, list SHA-1, GPU
-   plugin size and time, the arguments that choose the stores (`--gpu_backend`,
+   plugin size and time, the Vulkan settings that choose the stores (`--gpu_backend`,
    `--render_target_path_vulkan`, `--fh1_upscaler`, `--fh1_scene_720p_native_hud`,
    `--fh1_native_scene_scale`, `--fh1_output_width/height`, `--resolution_scale`), the
    driver cache files (`shaders/local/*.vkpc`, named after the GPU and driver), whether the
-   pack was on and the packs this run wrote.
+   pack was on and the packs this run wrote. Command-line options take precedence over
+   `REX_` environment variables, which take precedence over `forza.toml`.
 
-The card shows Optional, Done (pipelines, "their shaders translated" when the pack is there,
-and time), or Recommended with the reason: the graphics settings changed, the launcher or the
-game (plugin) was updated, the driver changed (the SDK deletes the driver cache file of an
-earlier driver of the same GPU, so the stamp's files are gone), the translated shaders were
+   For the device the SDK logged, the launcher also records the pipeline cache UUID
+   when one filename matches in an active folder. With the same adapter request, a
+   different UUID at that path prompts another prebuild. The stamp also lists the
+   selected files that held entries. If one now has a valid header with zero entries,
+   the launcher offers prebuild again. Other changes in entry count are normal.
+   This reads only the 64-byte header of each selected file (ReIGlue formats 2 and 3), checking its checksum and
+   filename fields. Older stamps and unrecognized headers keep the file presence
+   check. This cannot tell whether a new driver accepts an unchanged file.
+
+   After a change of Vulkan device index, a clean non-VR Play can confirm the new
+   selection. If the game logged that index in use and a recorded folder has no
+   surviving entry for that card, the launcher offers prebuild again. It keeps this
+   observation in memory for the current launcher, tied to the same settings and
+   stamp. It never transfers the other card's UUID. Without a confirmed selection
+   the usual file check still applies.
+
+The card shows Optional (never run, on Direct3D 12 outside the Intel case below, on an Intel Vulkan driver the launcher
+warns about, or when the game has stored 1,000 pipelines or more already), Done (pipelines, "their shaders translated" when the pack is there, and time), or
+Recommended with the reason: it has never run (#1258, [measured below](#the-first-drive-with-and-without-it-1258);
+Play shows a note then too), the graphics settings changed, the launcher or the
+game (plugin) was updated, the driver changed (the launcher checks the active stores first
+because the SDK only removes old files there for the same GPU), the translated shaders were
 deleted, or the pack setting was off at the last prebuild and is on now. Every start imports
 the list anyway; the step only moves the compile out of play and the first start, and the
 translation out of every start.
@@ -680,6 +699,31 @@ while the festival loaded included.
 
 The list costs about 170 ms per start here. On the Windows AMD driver of #167 the warm-up
 took 7.2 s for 867 pipelines: that is where Windows and NVIDIA measurements are needed.
+
+### The first drive, with and without it (#1258)
+
+Windows 11, Core i5-12500H, GeForce RTX 4050 Laptop (driver 621.47), 16 GB RAM. The base game built by
+the launcher of #1142's CI (`36f35a6`: the test merge of that pull request onto main `b46fa97`, not a build of main),
+Vulkan with the NVIDIA preset, 60 fps cap, 1280x720 scene, windowed. The same timed input each
+run (menus, free roam, full throttle), a copy of the same save, an empty cache root and an empty
+`__GL_SHADER_DISK_CACHE_PATH`. One run each; the 60 s from the load into free roam (65 to 125 s of
+`RECOMP_PERF_CSV`, `present`):
+
+| | Without prebuild | With prebuild |
+| --- | --- | --- |
+| Frames over 50 ms / over 100 ms | 38 / 25 | 17 / 9 |
+| Longest frame | 4.6 s | 2.3 s |
+| Frames shown | 2,512 | 3,278 |
+| Pipelines the game logged as built, whole session | 338 | 1,439: the 1,327 prebuilt ones and 112 more |
+| The step | | 34 s: 1,327 pipelines (1,666 of the 2,831 listed have their shaders in the base game's files) |
+
+What the 112 others are was not looked at.
+
+A player who has driven for hours gains less, because every start builds the stored pipelines first. So the card says
+Optional and Play shows no note once the game's own store holds 1,000 (`shader_prebuild.played`, from the size of the files the current settings select: render target path, and with
+split scene/HUD rendering the output size and scene scale).
+The limit is a choice, not a measurement: the run above stored 339, and an install with 437 still built 238 more in 21
+minutes of play.
 
 ## Direct3D 12 (#1074)
 
@@ -847,7 +891,7 @@ started for it (item 1). A launcher of this version first asks to rebuild an old
    `Config.d3d12_for_intel_driver`): there it says Recommended ("Recommended on this PC.", status
    `recommended`), with the reason measured below (with Intel's driver 31.0.101.2141 the race did not start in 2
    of 6 starts from an empty shader cache without the step, and started in all 6 with it, #725). A Direct3D 12 the
-   player chose, another card chosen under Graphics card, every other card and Vulkan keep Optional.
+   player chose, another card chosen under Graphics card, and every other card keep Optional. (Vulkan says Recommended before its first run, #1258.)
 
 **Measured on the 10th-generation UHD** (driver 31.0.101.2141, 8 GB in one module, so single channel; ROV, the
 540p scene, Scene anti-aliasing Off, the launcher's 30 fps cap; [perf.md](perf.md#direct3d-12-shader-prebuild-on-the-intel-uhd-end-to-end-1074-725-2026-12-09)),

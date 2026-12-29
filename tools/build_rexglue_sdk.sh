@@ -186,7 +186,11 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1590 (ReIGlue #127): Vulkan: vulkan_clear_view_on_owner (1510) on by default: at render scale 1
 # without the upscalers' separate scene and HUD or VR, the sun shadow map's clears no longer cost two
 # depth transfers each (about 12 ms a frame on an Intel UHD) (#1221).
-# The pin is ReIGlue main at #127's merge commit (1590 since 4f53094).
+# and 1600, 1610, 1660, 1690, 1700, 1740, 1750, 1780, 1790 (ReIGlue #129, #130, #135, #134, #138, #140,
+# #141, #144, #145): a Direct3D 12 shader test aid (off unless FORZA_TEST_DXBC_SWITCH is set), failure-path
+# and diagnostics fixes and the opt-in interlock path's 2x coverage: no change at default settings.
+# and 1260 (ReIGlue #94): macOS only, the Saving Content backdrop (no change elsewhere).
+# The pin is ReIGlue main at #94's merge commit (1590 since 4f53094; the ten above since 8ee7503).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=

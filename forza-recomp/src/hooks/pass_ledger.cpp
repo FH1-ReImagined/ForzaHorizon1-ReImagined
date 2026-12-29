@@ -37,18 +37,7 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <intrin.h>
-#include <windows.h>
-#else
-#include <time.h>
-#endif
+#include "thread_cpu.h"  // last: windows.h on Windows
 
 namespace forza::pass_ledger {
 
@@ -122,39 +111,6 @@ uint64_t SteadyNs() {
   return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                       std::chrono::steady_clock::now().time_since_epoch())
                       .count());
-}
-// The calling thread's CPU time (0 where unknown).
-uint64_t ThreadCpuNs() {
-#if defined(_WIN32)
-#if defined(_M_X64) || defined(__x86_64__)
-  // The thread's cycles at the time stamp counter's rate: only where it is invariant.
-  static const double ns_per_cycle = [] {
-    int regs[4] = {};
-    __cpuid(regs, int(0x80000000u));
-    if (uint32_t(regs[0]) < 0x80000007u) return 0.0;
-    __cpuid(regs, int(0x80000007u));
-    if (!((uint32_t(regs[3]) >> 8) & 1)) return 0.0;
-    LARGE_INTEGER frequency, first, last;
-    if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&first)) return 0.0;
-    const uint64_t tsc_first = __rdtsc();
-    do {
-      QueryPerformanceCounter(&last);
-    } while (last.QuadPart - first.QuadPart < frequency.QuadPart / 500);
-    const uint64_t tsc_last = __rdtsc();
-    const double ns = double(last.QuadPart - first.QuadPart) * 1e9 / double(frequency.QuadPart);
-    return tsc_last > tsc_first ? ns / double(tsc_last - tsc_first) : 0.0;
-  }();
-  ULONG64 cycles = 0;
-  if (ns_per_cycle <= 0 || !QueryThreadCycleTime(GetCurrentThread(), &cycles)) return 0;
-  return uint64_t(double(cycles) * ns_per_cycle);
-#else
-  return 0;
-#endif
-#else
-  timespec ts;
-  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
-  return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
-#endif
 }
 
 bool LooksLikeDevice(uint8_t* base, uint32_t r3) {
