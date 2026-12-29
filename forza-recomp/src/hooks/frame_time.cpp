@@ -33,6 +33,7 @@
 // flushed every line.
 
 #include "frame_time.h"
+#include "render_meter.h"
 #include "../debug/stall_watch.h"
 #include "../platform/graphics_menu.h"
 #include "../platform/benchmark.h"
@@ -242,9 +243,11 @@ void WaitForRender() {
     static uint64_t waits = 0;
     const uint64_t id = ++waits;
     render.waiting.store(id, std::memory_order_release);
+    const int64_t wait_start = forza::render_meter::NowNs();
     const bool progressed = render.swapped.wait_for(
         lock, std::chrono::milliseconds(50),
         [&] { return render.swaps != seen || render.idle == id; });
+    forza::render_meter::MainSync(forza::render_meter::NowNs() - wait_start);
     render.waiting.store(0, std::memory_order_relaxed);
     sync_stats.waits += 1;
     sync_stats.timeouts += !progressed;
@@ -531,6 +534,9 @@ void WaitForHeldPass() {
       return held_pass.since_ns.load(std::memory_order_acquire) != since;
     });
   }
+  forza::render_meter::MainSync(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count());
   static std::atomic<uint32_t> logged{0};
   if (logged.fetch_add(1, std::memory_order_relaxed) < 20)
     REXLOG_INFO("Frame pacing: the main loop waited {} ms for a render pass held for seconds (#725)",
@@ -543,9 +549,11 @@ void WaitForHeldPass() {
 // pass's +0x1A10 event). Inside a pass, the held time stops there and starts again after it.
 namespace forza::render_hold {
 void WorkerWaitBegin() {
+  forza::render_meter::HudBegin();
   if (in_pass) EndHeld();
 }
 void WorkerWaitEnd() {
+  forza::render_meter::HudEnd();
   if (in_pass) held_pass.since_ns.store(NowNs(), std::memory_order_release);
 }
 }  // namespace forza::render_hold
@@ -576,6 +584,7 @@ extern "C" REX_FUNC(sub_8247C168) {
   __imp__sub_8247C168(ctx, base);
   if (lr != kFrameTimeCallReturn) return;
   forza::stall::OnMainFrame();
+  forza::render_meter::OnMainFrame();
   WaitForHeldPass();
   forza::graphics_menu::Tick(ctx, base);
   forza::benchmark::Tick(ctx, base);
