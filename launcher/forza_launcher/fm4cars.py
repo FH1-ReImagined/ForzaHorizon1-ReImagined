@@ -1435,14 +1435,18 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
                 notes.append(f"{have} of the DLC's cars are in FH1 or its DLC already")
             notes += [f"{name}: {reason}" for cid, name, reason in candidates
                       if reason and cid in dlc_ids and reason != "an FH1 DLC car"]
+        # A traffic twin such as the Leaf (#841) can be ruled out before run(). Show why even
+        # when there is nothing to import. On success the DLC notes already name their cars.
+        twins = conv.twins() if hasattr(conv, "twins") else {}
+        skipped_twins = [(cid, f"{name}: {reason}") for cid, name, reason in candidates
+                         if reason and cid in twins]
+        twin_note = "".join(f" {why}." for _, why in skipped_twins if not ids or why not in notes)
         if not ids:
+            if twin_note:
+                raise Fm4Error("No cars could be converted." + twin_note)
             raise Fm4Error("Your FM4 files have no car that FH1 lacks.")
         report = conv.run(ids, progress, cancelled)
-        # an FM4 car FH1 has as a traffic car that is left out (the Leaf, #841) is named with the
-        # cars that could not be converted, not passed over in silence
-        twins = conv.twins() if hasattr(conv, "twins") else {}
-        report["skipped"] += [(cid, f"{name}: {reason}") for cid, name, reason in candidates
-                              if reason and cid in twins]
+        report["skipped"] += skipped_twins
     except tools.Cancelled:
         raise Cancelled() from None
     except tools.ConvertError as e:
@@ -1459,13 +1463,11 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     # banks: made with the engine sound banks FH1 lacks (#776), nothing for repair_sound to do
     # engine_tuning 2: FM4's own engine tuning where FH1's is a cut traffic car's (#840)
     # hull 2: the collision hulls face forward, from vertex positions read as stored (#931)
-    info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "cars": [c[1] for c in report["cars"]],
+    # ids 1: the cars and parts have the ids of the id table, so fm4_ids may move a save's cars (#925)
+    info = {"format": 1, "banks": True, "engine_tuning": 2, "hull": 2, "ids": 1,
+            "cars": [c[1] for c in report["cars"]],
             "skipped": [s[1] for s in report["skipped"]],
-            "dlc": _dlc(cfg), "launcher": version}
-    if report.get("kept_traffic_parts"):
-        # a twin that shares FH1's cut-down traffic part (#841): its own copy could not be made
-        info["kept_traffic_parts"] = [f"car {car} keeps FH1's traffic {fam} {part}: {why}"
-                                      for car, fam, part, why in report["kept_traffic_parts"]]
+            "dlc": _dlc(cfg), "launcher": version, "rally": report.get("rally")}
     if dlc_packs or dlc:
         info["fm4_dlc"] = {"packs": [name for _, name in dlc_packs],
                            "cars": [c[1] for c in report.get("dlc_cars", [])], "notes": notes}
@@ -1530,6 +1532,11 @@ def _build(cfg, tools, target, backup, work, disc1, disc2, progress, cancelled, 
     _remove(old_package)
     n, skipped = len(info["cars"]), len(info["skipped"])
     more = f" {skipped} could not be converted (see the mod's {MARKER})." if skipped else ""
+    more += twin_note
+    rally = report.get("rally")
+    if rally and rally.get("cars"):
+        # with or without the Rally Expansion: a fitted part keeps its row on the next import (#924)
+        more += f" {rally['cars']} of the added cars have rally parts."
     from_dlc = ""
     if report.get("unicorns"):
         more += f" {len(report['unicorns'])} of the added cars are FM4 unicorn cars, for sale at FM4's prices."

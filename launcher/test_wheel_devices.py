@@ -484,6 +484,21 @@ class EditorWithThreeDevices(unittest.TestCase):
         self.assertEqual(self.ed.rows, [])
         self.assertIn("read together with the wheel", self.ed.intro.text())
 
+    def test_first_poll_after_timeout_ignores_a_new_press(self):
+        self.cfg.settings["wheel_buttons"] = "rb=5"
+        self.cfg.save()
+        saved = self.cfg.path.read_bytes()
+        self.ed.begin(self.row("rb"))
+        row, detector, _ = self.ed.binding
+        self.ed.binding = (row, detector, 0)  # deadline passed between polls
+        self.wheel.button(7, True)
+        self.step()
+        self.assertTrue(self.ed.snap.buttons[7])
+        self.assertFalse(self.page.captures(self.wheel.instance))
+        self.assertEqual(self.cfg.settings["wheel_buttons"], "rb=5")
+        self.assertEqual(self.cfg.path.read_bytes(), saved)
+        self.assertIn("Nothing was pressed", self.ed.status.text())
+
     def test_bind_a_pedal_and_a_gear_on_their_devices(self):
         ed, st = self.ed, self.cfg.settings
         ed.begin(self.row("throttle"))

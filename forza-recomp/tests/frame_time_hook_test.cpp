@@ -12,6 +12,12 @@ REXCVAR_DEFINE_INT32(frame_rate, 30, "Test", "Native frame-time hook regression"
 namespace forza::stall { void OnMainFrame() {} }
 namespace forza::graphics_menu { void Tick(PPCContext&, uint8_t*) {} }
 namespace forza::benchmark { void Tick(PPCContext&, uint8_t*) {} }
+namespace forza::render_meter {
+void HudBegin() {}
+void HudEnd() {}
+void OnMainFrame() {}
+void MainSync(int64_t) {}
+}  // namespace forza::render_meter
 
 namespace {
 unsigned game_count = 0, releases = 0;

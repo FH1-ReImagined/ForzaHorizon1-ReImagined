@@ -30,6 +30,7 @@
 #include "native_device.h"
 
 #include "pass_ledger.h"
+#include "render_meter.h"
 
 #include "../debug/d3d_trace.h"
 #include "../platform/guest_addr.h"
@@ -652,10 +653,18 @@ MaskResolveScope::~MaskResolveScope() {
 
 namespace nd = forza::native_device;
 
+// The render thread meter's draw calls (render_meter.h): DrawVertices and DrawIndexedVertices,
+// one thread-local increment each, whatever the hooks do.
+constexpr bool CountsAsDrawCall(nd::Point point) {
+  return point == nd::kPointDrawVertices || point == nd::kPointDrawIndexed;
+}
+
 #define NATIVE_FLUSH_POINT(point, function)                \
   extern "C" REX_FUNC(__imp__##function);                  \
   extern "C" REX_FUNC(function) {                          \
     FORZA_D3D_TRACE_SCOPE(function);                       \
+    if constexpr (CountsAsDrawCall(point))                 \
+      ++forza::render_meter::t_draws;                      \
     if (!nd::Hooked()) {                                   \
       __imp__##function(ctx, base);                        \
       return;                                              \
@@ -667,6 +676,8 @@ namespace nd = forza::native_device;
 #define NATIVE_FLUSH_POINT_UNTRACED(point, function)       \
   extern "C" REX_FUNC(__imp__##function);                  \
   extern "C" REX_FUNC(function) {                          \
+    if constexpr (CountsAsDrawCall(point))                 \
+      ++forza::render_meter::t_draws;                      \
     if (!nd::Hooked()) {                                   \
       __imp__##function(ctx, base);                        \
       return;                                              \

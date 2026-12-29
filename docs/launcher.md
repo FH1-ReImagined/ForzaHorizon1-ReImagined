@@ -231,16 +231,21 @@ machine from their own copy:
    game files again."; `--prepare` waits up to 10 seconds, then ends with exit code 7 (see `--prepare`). The holder
    writes who it is in `build.lock.holder` beside the lock and removes it when it lets go; when that is not known
    (a holder that ended), the text is "Another build of the game is running in <folder>. ..." as before.
-4. **Prebuild shaders** (optional, Vulkan, #226; Direct3D 12 with a game build newer than 0.4.4, #1074): on Vulkan it rebuilds the shaders of the shipped pipeline list
+4. **Prebuild shaders** (Vulkan, #226, not required but recommended; Direct3D 12 with a game build newer than 0.4.4, #1074): on Vulkan it rebuilds the shaders of the shipped pipeline list
    (`forza_launcher/data/pipelines-4D5309C9.json`: hashes and decoded render state, no game data) from
    the player's `media/shaders`, track `bin.zip`s, the update's `media.zip` and the executable image,
    writes them with the list to `<cache root>/shaders/prebuild/`, and starts the game with
    `--shader_prebuild_only`: it builds every listed and stored pipeline into the driver's cache, with
-   the usual `SHADER_WARMUP` progress, and exits before the game starts. Cancel stops it. The card says
-   "Recommended" again after a graphics driver change (the driver cache files of the last prebuild are
+   the usual `SHADER_WARMUP` progress, and exits before the game starts. Cancel stops it. On Vulkan the card says
+   "Recommended" before the first run (#1258), because the game otherwise builds its pipelines while you play, unless
+   the game has stored 1,000 or more pipelines with the current settings (then "Optional", and it says what the step
+   still adds) or the Intel Vulkan driver is one the launcher warns about ("Optional": the step starts the game on it). While it recommends a first run Play shows a note: **Prebuild shaders** opens this step and
+   starts it, **Not now** hides the note for good (`prebuild_notice.hidden` in `launcher.json`; the card stays). The
+   note is on Play whenever the card recommends a first run, so also for the Direct3D 12 case below, and not while
+   Play could not start the game either (a game, its preparation or a task in Setup runs, or the folder is refused). The card says "Recommended" again after a graphics driver change (the driver cache files of the last prebuild are
    gone), a launcher, list or GPU plugin update, or a graphics setting that selects other pipeline
    stores (split scene/HUD rendering, output size, render scale, render target path, API). Every later
-   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. On Direct3D 12 (not ReGPU, whose card says it does not work there) the step adds the shipped Direct3D 12 list of the render target path the game takes (ROV on Intel) to the game's own pipeline store, with its shaders rebuilt from the player's files, and runs the game with `--shader_prebuild_only --store_shaders=true`, which creates every stored pipeline so the driver caches them, and exits; without a shipped list it does this for the pipelines the game already stored, and with none stored the card says there is nothing to prebuild yet. It is offered only when the game's GPU plugin was built with the Direct3D 12 prebuild exit (ReIGlue #99; an older one would start the game and never end): otherwise the card says this game build cannot prebuild shaders on Direct3D 12 and the game compiles its shaders while it runs. No release up to 0.4.4 has it; a game built with this version's SDK pin does. It never sends the player to Vulkan, which crashes on 6th to 10th generation Intel graphics with Intel's legacy drivers before 31.0.101.2141 (#1065). Before its first run the card says "Optional", except for a player the launcher itself put on Direct3D 12 for the Intel Vulkan driver (below): there it says "Recommended", and why: on the 10th generation Intel UHD test laptop, with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from an empty shader cache without the step, and started in all 6 with it (#725). On the drivers that get the Direct3D 12 default, earlier game builds mostly did not get their race without the step (26.20.100.7985: 11 of 12 and 4 of 4 benchmarks from an empty driver cache in November 2026; the legacy 31.0.101.2115: the ROV race never loaded, even with warm caches, [perf.md](perf.md)); the step itself was not measured from an empty cache on those drivers. The run has time limits, and the card says "Recommended" again after a change of render target path, graphics adapter or its driver, a launcher, list or game update, or when Windows cleared the driver's shader cache. [Shader prebuild](shader_prebuild.md), "Direct3D 12".
+   start also warms the listed pipelines. The step refuses to start the game while the Build step says "Rebuild needed" or "Not built" (a game built by an older launcher does not know `--shader_prebuild_only`): it shows "Rebuild first" and asks for Setup > Build. Before it builds, the step also fetches the server's list (below) and merges it with the shipped one; offline or on any failure it uses the shipped list alone. On Direct3D 12 (not ReGPU, whose card says it does not work there) the step adds the shipped Direct3D 12 list of the render target path the game takes (ROV on Intel) to the game's own pipeline store, with its shaders rebuilt from the player's files, and runs the game with `--shader_prebuild_only --store_shaders=true`, which creates every stored pipeline so the driver caches them, and exits; without a shipped list it does this for the pipelines the game already stored, and with none stored the card says there is nothing to prebuild yet. It is offered only when the game's GPU plugin was built with the Direct3D 12 prebuild exit (ReIGlue #99; an older one would start the game and never end): otherwise the card says this game build cannot prebuild shaders on Direct3D 12 and the game compiles its shaders while it runs. No release up to 0.4.4 has it; a game built with this version's SDK pin does. It never sends the player to Vulkan, which crashes on 6th to 10th generation Intel graphics with Intel's legacy drivers before 31.0.101.2141 (#1065). Before its first run on Direct3D 12 the card says "Optional", except for a player the launcher itself put on Direct3D 12 for the Intel Vulkan driver (below): there it says "Recommended", and why: on the 10th generation Intel UHD test laptop, with Intel's driver 31.0.101.2141, the benchmark race did not start in 2 of 6 starts from an empty shader cache without the step, and started in all 6 with it (#725). On the drivers that get the Direct3D 12 default, earlier game builds mostly did not get their race without the step (26.20.100.7985: 11 of 12 and 4 of 4 benchmarks from an empty driver cache in November 2026; the legacy 31.0.101.2115: the ROV race never loaded, even with warm caches, [perf.md](perf.md)); the step itself was not measured from an empty cache on those drivers. The run has time limits, and the card says "Recommended" again after a change of render target path, graphics adapter or its driver, a launcher, list or game update, or when Windows cleared the driver's shader cache. [Shader prebuild](shader_prebuild.md), "Direct3D 12".
    **Share shader list (#276, Online > Online, on by default):** after a game session the launcher uploads the pipeline descriptions of your own pipeline cache that it has not sent before to the server you play on: shader hashes and render settings, plus how to rebuild each shader from game files (no shader code, no game data, nothing personal). The server publishes entries that at least 3 different players reported. Only the public server and your own server are used, never offline or "This PC"; the upload runs in the background with short timeouts, failures only go to the launcher log, and the launcher keeps a record of what was sent (`shader_share.json` in the data folder). The setting is launcher-only and is not written to `forza.toml`.
    **Co-op campaign results (#309):** after a game session the launcher asks the server you play on (the public one or your own, never offline or "This PC") for your results of the Co-op Festival events you raced, as the world's host or as a guest (a guest's place counts when the host's game saw the same place), and applies each to the save of the session it was earned in (the launcher keeps which save each session used; another save's results wait for that save's next session, and a game started outside the launcher gets none), when that save has the event unlocked and the result beats its place for the event: the event's and race's result, the wristband XP of the improvement, the event's prize at that place less the online winnings that race already paid (you get the larger of the two once; no prize when that amount is not known, for example after races in another save), and the event's own unlock rewards, with a backup ("Before co-op results") and the save editor's checks. The wristband level and the unlocks by XP are left to the game (Race Central and your next race). The Play page lists what was added and each result that waits for an event your career has not unlocked yet (a guest behind the host's wristband): it is added at the first session after you unlock the event. Results it settled are confirmed to the server; results of a game it did not start can never go to a save and are dropped with a note; the others, and failures, wait on the server (30 days, at most 20 a player; results earned as a guest go first, then the oldest) for a later session, and failures only go to the launcher log (`coop_grant.py`, `docs/coop_campaign.md`).
    **Daily and weekly challenges (forza-live #1, Online > Online, on by default):** the Play page's Challenges card shows the main Forza Live server's three objectives of the day (00:00 to 00:00 UTC) and three of the week (from Monday 00:00 UTC), the same for every player, with your progress and the time left. The server counts progress from the results your game sends it while you play signed in: races won, on the podium or finished (in a class, or against other players), speed traps and zones at a speed (different ones count), 1000 Club medals and Big Shots (server `forza_live/competition/objectives.py`, `docs/website-data.md` there). The main server may also send a weekly credits gift through the game's Message Center for finished challenges (server `--daily-challenges-gifts`); the card then says how many of the week's challenges you finished toward it, or that this week's gift was sent. A community server may run challenges of its own, but the card shows only the main server's. The card asks `GET /challenges/progress` of the main server, signed like the co-op results, two seconds after it shows, then at most every 5 minutes while the launcher is open, and after each game session; only with Server set to Public server and a Forza Live identity on this PC (the game makes it at its first online start). With "My own server" it directs you to the in-game Festival Playlist for that server’s objectives, with "This PC" and "Offline" it is hidden, and with the setting off (the "Online features" choice turns it off) it sends nothing and says how to turn it on (`challenges.py`, `ui/challenges_card.py`).
@@ -947,8 +952,10 @@ The **Bindings** card on the Controls page binds a device's inputs by pressing t
 Pick a connected controller or wheel (a wheel is what the game's wheel driver takes for one: SDL's wheel type
 or a wheel-like name, or any unmapped joystick with Racing wheel set to On). The live view shows a wheel's raw
 axes (bars) and buttons (numbered lamps) and a controller's mapped sticks, triggers and buttons by name. Each
-game action has a row with its current input, **Bind**, **Clear** and **Reset to default**; inputs bound twice
-are listed. Bind takes the first input that changes from where it was when Bind was pressed (an input already
+game action has a row with its current input, **Bind**, **Clear** and **Reset to default**. In a narrow window
+the input moves below the action so all three buttons fit. As rows wrap, the page scrolls to keep the
+focused button in view. The editor lists inputs bound twice.
+Bind takes the first input that changes from where it was when Bind was pressed (an input already
 held counts only after it is released), gives up after 10 seconds, and Esc cancels it.
 
 - **Wheels** read and write the wheel driver's own settings in their formats: `wheel_axes`, `wheel_buttons`,
@@ -973,7 +980,8 @@ held counts only after it is released), gives up after 10 seconds, and Esc cance
   needed to block another saved profile for the same model or `*`. It restores the default inputs without
   deleting the other saved profiles. The SDK already treats an exact empty profile as the default mapping.
 
-The editor reads SDL joysticks itself (`gamepad.Joysticks`, the same SDL as the navigation). While a Bind or a
+The editor reads SDL joysticks itself (`gamepad.Joysticks`, the same SDL as the navigation). If the next poll
+comes after the ten-second deadline, the editor cancels Bind and leaves the saved input alone. While a Bind or a
 calibration runs, gamepad navigation ignores that device and afterwards waits for it to be neutral, so the
 presses that bind never move the launcher's focus. Changes go through the Settings page, which shows them,
 saves and rewrites `forza.toml`. `launcher/test_bindings.py` covers the strings, defaults, conflicts,
@@ -1195,6 +1203,32 @@ until it is done (#237). Its progress is four step flags at the end of the profi
 `CCarChallengeState` entry (after the per-car challenge list); the action sets them, after
 the usual full backup, and changes nothing else. A save without that entry, or one whose
 entry does not parse exactly, shows nothing.
+
+**A save made under another profile (#1049).** The game ties `ForzaProfile` to the XUID it was made
+with and stops itself (exit code 77) right after the title screen when it is started as someone else,
+for example on a Xenia save copied by hand into the launcher's own profile folder. A damaged profile ends the same
+way. Before each start the launcher checks the profile with the XUID this start signs in with (the
+selected profile, `--profile_xuid`, `profile_xuid` in `forza.toml` or `FORZA_XUID`). If it does not match, a
+question comes before the game, with **Cancel** as the default and **Play anyway**. It names the
+profile that made the save when that is the launcher's own, one of the Xenia profiles found in the
+Xenia content folder or a `xenia-<XUID>` copy in the data folder, and says which setting plays it.
+When `FORZA_XUID`, `--profile_xuid`, `REX_PROFILE_XUID` or `profile_xuid` overrides the profile settings, it says first where to remove it.
+In **Continue a Xenia Canary save** it advises `FORZA_XUID` in Environment variables: that beats the launcher's own
+flag and keeps playing the copy, while **My own profile** would play the save in the launcher's own folder.
+Remove that variable again before you choose another profile: it stays for every start, and a new career would be
+made under that ID.
+`profile_xuid` in Other settings needs quotes: as `0xE030000004B490FA` it does not fit in 64 bits, and the game
+would ignore the whole `forza.toml`. Settings refuses such a number, and a start with one saved earlier says so.
+`[profile]` with `xuid` is the same setting; with both, `profile_xuid` counts.
+A profile ID that is not 16 hex digits stops the start with where it is set, or a new career would be made under a
+mistyped ID. So does `--profile_xuid` given twice: the game then takes none of them, and can ignore other flags after
+it too. For a shorter hex number, and when the folder has a save, the message also gives the 16-digit ID to write if
+you already played with it.
+The save editors and the co-op results use the same XUID as the start.
+The XUID cannot be read from the save itself, so for any other it says that the save is another
+profile's or damaged. The save is never changed. **Continue a Xenia Canary save** starts with the
+right XUID by itself, so it does not ask about the profile unless one of those overrides it; a damaged copy
+still gets the question.
 
 Format reference: [Pinyon Shift's FH1 save research](https://arcanite24.github.io/pinyon-shift/game-saves/).
 The editor's profile-table addresses and XUID derivation were checked against the local
@@ -1475,6 +1509,17 @@ World switches), Profile (own save or a copy of a Xenia Canary save, gamertag, l
 Advanced (log, GPU, game/data folders, extra command-line flags, environment variables,
 a free-form "other settings" box for any further `forza.toml` key, a live preview of the
 generated `forza.toml` and command line). Keys that hold their default are not written.
+Online > **Room** and the other text values (not the Gamertag, which stays plain ASCII) may hold any letter or
+emoji: `forza.toml` is UTF-8 (#1248). A file an older launcher wrote with an emoji, which neither the launcher nor
+the game could read, is written again when the launcher starts.
+
+**A key that Other settings and the launcher both set.** The game cannot read a `forza.toml` with the same key
+twice, and ignores all of it. The launcher writes each setting that is not at its default, `live_server` with a
+public or custom server, and `gpu_backend` and `gpu_plugin` with ReGPU. With such a key in Other settings too, the
+start and the save editors stop and name it, and **What Play runs** shows the same message. While Battery saver
+applies, the start also refuses a key that it changes: its values go on the command line, not in `forza.toml`, but
+the launcher checks them the same way. The save editors still open then.
+
 Display > Picture > **Cockpit gauges always lit** (`cockpit_gauges_lit`, off by default, #183)
 keeps the instrument backlight of your own car on by day too; the headlights and other cars
 stay as the game draws them ([how](rendering.md#cockpit-gauges-lit-by-day-183)).
@@ -1611,9 +1656,14 @@ stays, and any other rate chosen in the menu replaces it. Tests: `launcher/test_
 (Steam Deck)". When it applies, Play starts the game at 30 fps and render scale 1 with AMD FSR 1 and Scene
 anti-aliasing Off (FSR 3 becomes FSR 1, SMAA and FSR Native AA the game's own anti-aliasing) and passes
 `--gpu_wait_blocking=true` (already the default). A frame rate of 20 or 40 stays: the player chose it for a
-screen 30 does not divide (a Deck at 40 Hz). Only this start's `forza.toml` and command line change: `launcher.json`
-keeps the player's own values, which the next start on mains power uses again, and the player's own extra flags
-still come last. Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
+screen 30 does not divide (a Deck at 40 Hz). Its values go on this start's command line (`--frame_rate=30`,
+`--resolution_scale=1`, `--scene_msaa=off`, `--present_effect=fsr`; the anti-aliasing through the usual flags), not into
+`forza.toml`, which keeps the player's own, as `launcher.json` does; the next start on mains power uses them again
+(#1092). On the command line the game takes them as set for this start: a Frame rate saved on its Graphics screen does
+not override them, and a Save there does not store them unless the player changes that row. A flag that VR or the
+player's own extra flags or a `REX_` variable in their extra environment already give is left to them, so those still
+win, as they did over `forza.toml` (a second flag would not do what either asked: the game takes neither value of an
+option such as `frame_rate` given twice, and combines a repeated boolean flag). Auto applies on a Steam Deck (as the GPU detection finds it) whose battery runs it: no charger in
 `/sys/class/power_supply` online (type Mains, USB, ...) and the system battery discharging; a controller's or a
 mouse's battery (scope Device) does not count. The power source is read once, at Play; Auto on another PC shows that
 it never applies there. An in-game Graphics Save stores only the rows the player changed (#1092, see
@@ -1652,6 +1702,10 @@ undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a S
 Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
 Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
 16:9 (Play refuses it otherwise).
+A game started without the launcher reads the file itself (Title Update 4, not macOS): its rows other than Output,
+Upscaling, MSAA scene resolution and Anti-aliasing replace `forza.toml`'s values for that start, and the command line
+still wins ([graphics-menu.md](graphics-menu.md)). With the launcher nothing changes: Play takes the file in first,
+so `forza.toml` already has those values.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render

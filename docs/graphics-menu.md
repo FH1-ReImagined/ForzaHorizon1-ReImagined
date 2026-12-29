@@ -205,6 +205,74 @@ before a change made in the launcher (refreshing the Settings page). Any skipped
 1 rows remain in `graphics-settings.json` (unknown keys are not kept when the
 file is rewritten), while unrelated configuration and profile data remain.
 
+Every start also reads `graphics-settings.json` itself, before the window opens
+(#1092), so a Save holds when the game starts without the launcher (a shortcut,
+a script, a restart from outside it). Its rows replace the game's defaults and
+`forza.toml`; a value on the command line (the launcher's VR, DLSS, FSR 3 and
+extra arguments) or in a `REX_` variable wins for that start, and a Save then
+stores that row only if you change it, so the saved choice is back at the next
+start. Taken at start: Frame rate limit, Vertical sync, Texture filtering,
+Ultrawide HUD, Performance overlay, Shadow softness, Ambient occlusion, Car
+detail, Lighting, Motion blur, Minimap orientation and the five base FOVs, each
+only with a value the screen offers.
+
+Output resolution, Upscaling, MSAA scene resolution and Anti-aliasing are taken
+too, together, once the renderer's settings exist (the GPU plugin is loaded,
+still before the window opens). The game sets what the launcher's flags would
+set for the same rows: `resolution` and `resolution_scale` with Upscaling Off and
+Game MSAA; for FSR 3, FSR Native AA, SMAA, DLSS and DLAA the renderer's
+`fh1_upscaler`, `fh1_output_width` / `fh1_output_height`, `swap_post_effect`, and
+for FSR 3 `present_effect = fsr`, for SMAA the native HUD scene at the output's
+scale, as `fsr3.configure`, `dlss.configure` and
+`antialiasing.configure_runtime` do. Any mode but FSR 3 turns a `present_effect
+= "fsr3"` left in `forza.toml` by a launcher Play with FSR 3 back to `bilinear`,
+as the launcher does. The four stay as `forza.toml` has them, with one line in
+the log ("saved ... not applied: <why>; this start keeps forza.toml's"), when the
+game can't start them alone:
+- one of those settings came from the command line or a `REX_` variable (VR,
+  Battery saver, the launcher's FSR 3, DLSS or anti-aliasing flags, extra
+  arguments): the four go together;
+- the launcher's shader prebuild run (`shader_prebuild_only`), which builds the
+  pipelines of the launcher's own settings and records them;
+- ReGPU: it reads its own Output, Upscaling and MSAA scene resolution from the
+  same file (the game points it there with `FORZA_GRAPHICS_SETTINGS` when the
+  launcher did not), and FSR 1, ReGPU's upscaler, which the launcher keeps in the
+  file, is left to it on other renderers too;
+- VR or Ultrawide gameplay on;
+- FSR 3, FSR Native AA, SMAA, DLSS or DLAA on Direct3D 12: they need Vulkan, and
+  the Output saved with them is the size they reconstruct to from a smaller
+  render, so Output and MSAA scene resolution stay at `forza.toml`'s too (taken
+  alone they would render natively at that size);
+- DLSS or DLAA without NVIDIA's runtime, which only the launcher sets up
+  (`FORZA_DLSS_RUNTIME`, Windows);
+- FSR 3, DLSS or DLAA at 1280 x 720;
+- Upscaling without its Anti-aliasing row (a hand edit), or a pair the screen
+  never saves.
+
+FSR Native AA at 1280 x 720 starts with the game's own anti-aliasing, as the
+launcher does (#1180). A Save that changed only Output or MSAA scene resolution
+has no Upscaling and Anti-aliasing rows: the start then has Game MSAA (an
+anti-aliasing method chosen in the launcher, which `forza.toml` doesn't hold,
+comes with the launcher's Play), and the "applied at start" line says so. The
+shader prebuild's "offer again" is not changed: the launcher compares its record
+with its own plan, so after a start without it the next Play takes the Save in
+and the Setup page offers the prebuild again if the pipelines changed, as for any
+in-game Save.
+
+A damaged, empty
+or oversized file is left alone and the start runs on `forza.toml`; the next Save
+replaces it. The game log says what was applied ("Graphics menu: saved choices
+applied at start: ..."), what the command line kept ("not applied, set for this
+start") and what was refused. Rows applied from the file count as the game's own
+values, so they are not in the log's "Settings set on the command line, in
+forza.toml or in REX_ variables" line; the "applied at start" line has them. Not on
+macOS, whose Save also writes `forza.toml`, and not on builds without Title
+Update 4. With the launcher nothing changes: it takes the file in at Play, so
+`forza.toml` already holds the saved choices. Battery saver's values go on the
+command line (#1228), so they win over a saved choice; a launcher without that
+change writes them into `forza.toml`, and they hold there because Play takes the
+file in (and removes it) first.
+
 The native macOS app also updates its external `forza.toml` on Save, since it
 starts without the Python launcher. Mac-only choices include native 720p output
 and MetalFX Temporal/Spatial reconstruction at 1440p or 4K output. Unsupported

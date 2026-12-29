@@ -53,6 +53,7 @@ void LogDlcPackages(const std::filesystem::path& user_data_root);  // src/debug/
 void InstallMods(rex::filesystem::VirtualFileSystem* vfs,
                  const std::filesystem::path& user_data_root,
                  const std::filesystem::path& cache_root);
+namespace ffcb { void LogSummary(); }  // src/hooks/ffcb_wake.cpp (#582)
 }  // namespace forza
 
 // SDK settings with this game's defaults (src/main.cpp); the GPU plugin's own settings exist
@@ -75,8 +76,12 @@ class ForzaApp : public rex::ReXApp {
         PPCImageConfig));
   }
 
-  // Runs after forza.toml and the command line are applied, before the window opens.
-  void OnPostInitLogging() override { ApplyForzaCvarDefaults(); }
+  // Runs after forza.toml and the command line are applied, before the window opens. The Graphics
+  // screen's saved choices first: the defaults below depend on frame_rate.
+  void OnPostInitLogging() override {
+    forza::graphics_menu::ApplySavedChoices(user_data_root(), false);
+    ApplyForzaCvarDefaults();
+  }
 
   void OnConfigureFonts(ImFontAtlas* atlas) override {
     forza::ConfigurePerformanceFont(atlas);
@@ -98,6 +103,8 @@ class ForzaApp : public rex::ReXApp {
 #endif
     }
     graphics_ = config.graphics.get();
+    // The saved choices for the renderer's own settings, defined now that its plugin is loaded.
+    forza::graphics_menu::ApplySavedChoices(user_data_root(), true);
     ApplyForzaGpuCvarDefaults();
     forza::benchmark::PrepareRuntime();
   }
@@ -173,6 +180,7 @@ class ForzaApp : public rex::ReXApp {
     forza::xr::Shutdown();  // ends the headset session before the SDK exits
     forza::discord::Shutdown();
     forza::perf::Shutdown();
+    forza::ffcb::LogSummary();  // the HUD command buffer ring's guards (#582)
     forza::LogGuestThreads("at close");
     return true;
   }
