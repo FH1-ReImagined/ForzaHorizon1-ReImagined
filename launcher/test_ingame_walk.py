@@ -187,6 +187,7 @@ class World:
         self.look_read = False
         self.unlooked = False     # the file was deleted by hand since the launcher's last look
         self.observed = {}        # the file as a refused write of the launcher read it back since its last look
+        self.known_all = None
 
     # --- the file -------------------------------------------------------------------------------------------
     def file(self, folder=None):
@@ -243,6 +244,7 @@ class World:
         held = {k for k, v in rows.items() if k in ingame.ROWS and (
             (k in ingame.RENDER and render_held) or (k not in ingame.RENDER and not valid_at_start(k, str(v))))}
         self.known = {k: v for k, v in rows.items() if k in ingame.ROWS and k not in held}
+        self.known_all = {k: v for k, v in rows.items() if k in ingame.ROWS}   # (held ones too: for "written anew")
         self.observed = {}
         wanted = ingame.rows_of(cfg)
         snap = {k: cfg.settings.get(k) for k in SEVEN}
@@ -313,7 +315,7 @@ class World:
         wrote = self.wrote
         # The launcher will see this file as written anew when it lacks a row the launcher last saw (a Save into a
         # damaged or deleted file): then every row of it is that Save's.
-        anew = self.known is not None and any(row not in current for row in self.known)
+        anew = self.known is not None and any(row not in current for row in (self.known_all or self.known))
 
         def unchanged(row):   # the launcher will see no change of this row (as it last saw the file)
             return not anew and self.known is not None and self.known.get(row) == current.get(row)
@@ -324,7 +326,9 @@ class World:
                        all(wrote[row][1].get(k) == self.cfg.settings.get(k) for k in
                            ("present_effect", "fsr3_mode", "forza_antialiasing", "resolution", "fh1_upscaler"))
                        for row in pair)
-        pair_news = any(row in rows and not unchanged(row) for row in pair) and not own_pair
+        # (a pair no start on Vulkan applies, ReGPU's FSR 1, is held: it brings no Output along)
+        pair_held = str(rows.get("upscaler") or "").startswith("fsr1_")
+        pair_news = any(row in rows and not unchanged(row) for row in pair) and not own_pair and not pair_held
         for row, value in rows.items():
             with_pair = row == "output" and pair_news   # stored with a changed pair: the next start runs it
             if old.get(row) == value and not with_pair:
@@ -373,6 +377,8 @@ class World:
             return {row: int(value)}
         if row == "output":
             upscaler = rows.get("upscaler")
+            if str(upscaler or "").startswith("fsr1_"):
+                upscaler = None   # a held pair: Output stands for what the launcher's own mode gives
             fsr3 = upscaler.startswith("fsr3_") if upscaler else self.cfg.settings.get("present_effect") == "fsr3"
             return {"fsr3_output_resolution" if fsr3 and value != "720p" else "resolution": value}
         if row == "upscaler":
@@ -414,13 +420,13 @@ class World:
         cfg.d = zlib.compress(json.dumps(cfg.d).encode())   # small while it waits in the frontier
         return (cfg, zlib.compress(self.path.read_bytes()) if self.path.exists() else None, files,
                 (self.session, self.locked, self.armed, dict(self.ledger), dict(self.seen), self.tick,
-                 dict(self.waiting_file), json.dumps([self.known, self.wrote, self.unlooked, self.observed])))
+                 dict(self.waiting_file), json.dumps([self.known, self.wrote, self.unlooked, self.observed, self.known_all])))
 
     def restore(self, snap):
         cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting,
                                     known) = snap
         self.waiting_file = dict(waiting)
-        self.known, self.wrote, self.unlooked, self.observed = json.loads(known)
+        self.known, self.wrote, self.unlooked, self.observed, self.known_all = json.loads(known)
         self.wrote = {r: tuple(v) for r, v in self.wrote.items()}
         packed, cfg.d = cfg.d, None
         self.cfg = copy_config(cfg)
@@ -457,7 +463,7 @@ class World:
                            sorted(self.ledger.items()), sorted(self.waiting_file.items()),
                            getattr(self.cfg, "_graphics_write_state", None) is not None,
                            {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}, self.known, self.wrote,
-                           self.unlooked, self.observed],
+                           self.unlooked, self.observed, self.known_all],
                           sort_keys=True, default=str)
 
 
@@ -568,7 +574,7 @@ class Walk:
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
             w.ledger["world_shadow_filter"] = ("G", "ultra", "world_shadow_filter")
-            w.known, w.wrote = None, {}   # a launcher.json without the record: the launcher knows nothing of the file
+            w.known, w.wrote, w.known_all = None, {}, None   # a launcher.json without the record: nothing known
             w.load()
 
         def save(rows):
@@ -694,7 +700,8 @@ class Walk:
         def import_pending(cfg, *args, **kwargs):
             folder = Path(cfg.data_home())
             before = {k: cfg.settings.get(k) for k in SEVEN}
-            rows_then, known = read_rows(folder / ingame.FILENAME), (world.known, dict(world.observed))
+            rows_then, known = read_rows(folder / ingame.FILENAME), (world.known, dict(world.observed),
+                                                                     world.known_all)
             world.looking, world.look_read = True, False
             try:
                 return real_import(cfg, *args, **kwargs)
@@ -740,8 +747,8 @@ class Walk:
         """Invariant 7, at each look: a setting the look changed comes from a row the file holds otherwise than when
         the launcher last looked at it or wrote it (in any data folder: a move to a copy is no Save), or than a
         refused write of the launcher read it back since."""
-        known, observed = known
-        if known is None or any(row not in rows_then for row in known):
+        known, observed, known_all = known
+        if known is None or any(row not in rows_then for row in (known_all or known)):
             return   # a file this launcher never looked at, or one written anew (rows it held are gone): its rows
                      # are what the game runs (the file wins)
         for key, value in before.items():
