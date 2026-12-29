@@ -478,7 +478,10 @@ def _record(cfg, file_rows_=None, stamp=UNKNOWN, held=None) -> dict:
     return {"folder": _folder(cfg), "stamp": stamp, "file": file_rows_, "wanted": file_rows(settings, dlss_ok),
             "launcher": {k: settings.get(k) for k in (*LAUNCHER_ROWS, *RENDER_SOURCES)},
             "pair": list(_pair(settings, dlss_ok)), "held": dict(held or {}),
-            "written_for": _written_for_of(cfg.d.get("graphics_rows"))}
+            "written_for": _written_for_of(cfg.d.get("graphics_rows")),
+            # the launcher's values when its rows last reached the file or nothing waited (no "waiting" marks): a
+            # waiting change's own settings are the ones that differ from these
+            "written_launcher": {k: settings.get(k) for k in (*LAUNCHER_ROWS, *RENDER_SOURCES)}}
 
 
 # --- What the launcher wrote that is not the player's setting (#1249's sixth review) ---
@@ -682,7 +685,8 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
         since = _since_failed_look(record, now)   # the rows the launcher changed after a look that failed
         cfg.d["graphics_rows"] = record = {**_keep_pending(now, set(changed), seen),
                                            **{k: record[k] for k in ("stamp", "file", "held", "unseen",
-                                                                     "look_failed", "observed") if k in record}}
+                                                                     "look_failed", "observed", "written_launcher")
+                                              if k in record}}
         # The change waits. It is newer than what the file held for its rows: the file as last looked at (a lock,
         # the file unreadable now), or a Save there before the look that could not read it. The next look keeps it
         # for a row the file still holds so, and takes the value of a Save made since. A Save that landed after the
@@ -1109,6 +1113,7 @@ def import_pending(cfg, log=print, on_error=None):
 
 
 def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, store):
+    cfg._graphics_lines = {}   # what this look's status line says of a waiting change (read by the walk)
     managed = {k: v for k, v in values.items() if k in ROWS}
     file_before = dict(managed)   # the file's rows as this look found them (what a write of it replaces)
     new_file = stamp != record.get("stamp")
@@ -1160,7 +1165,8 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     group = {k: managed[k] for k in RENDER if k in managed}
     settled = set()   # held render rows a start runs now: taken in, no longer held
     if group and not older_launcher and (set(news) & set(RENDER) or set(was_held) & set(RENDER)):
-        changes, group_held, own = _take_render(cfg, group, (set(news) | set(was_held)) & set(RENDER),
+        # (a held row the launcher's waiting change is newer than goes in as that change, not as the old Save)
+        changes, group_held, own = _take_render(cfg, group, (set(news) | (set(was_held) - newer)) & set(RENDER),
                                                 _written_for_of(record))
         taken.update(changes)
         held.update(group_held)
@@ -1224,16 +1230,13 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     for row in list(missed):
         if row in RENDER and row not in held:
             missed[row] = now["wanted"].get(row)
-    # A waiting change of the setting Output stood for that the take-in put back to the Save's Output (a Save of the
-    # pair made after the change stores Output with it, and a Save made after a change is newer, rule 6): it is not
-    # written, and the status line says the Save replaced it.
-    superseded = None
-    if "output" in missed and "output" in waited and "output" not in held and "output" in managed:
-        key = _output_key(before_take["launcher"], _dlss_ok(cfg), before_take["wanted"].get("output"))
-        if key in taken and taken[key] != before_take["launcher"].get(key) and \
-                now["wanted"].get("output") == managed["output"]:
-            superseded = (key, before_take["launcher"].get(key), taken[key])
-            missed.pop("output")
+    # The player's waiting change, by its own settings (those that differ from the launcher's values when its rows
+    # last reached the file): one the take-in changed is replaced by the Save (rule 6), and is neither written nor
+    # said to be; one still the player's goes into the file.
+    base = record.get("written_launcher")
+    mine = ({k: v for k, v in before_take["launcher"].items() if isinstance(base, dict) and k in base and
+             base[k] != v and v != PENDING and any(k in _sources_of(row) for row in waited)} if waited else {})
+    replaced_mine = {k: (v, cfg.settings.get(k)) for k, v in mine.items() if cfg.settings.get(k) != v}
     held_now = {k: v for k, v in {**{k: v for k, v in was_held.items() if k not in news and k not in settled},
                                   **held}.items() if k in file_rows_now}
     # What the take-in changed in the launcher's own rows goes into the file as the launcher holds it (the pair's
@@ -1248,26 +1251,34 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     tried = bool(writes and _may_write(cfg))
     behind = False
     over = []
-    base = file_rows_now   # what a waiting change has to replace
+    looked = record.get("moved_from", record.get("stamp"))   # (a move: the stamp the other folder's had)
+    moved_on = (not _same_copy(stamp, looked)) if "moved_from" in record else stamp != looked
+    # The file moved while a change of the player's waited, and that change still goes in over it (the Saves may
+    # have changed its row away and back, a known window): said when it is written, also at a later look.
+    met = (raw is not None and moved_on and looked != UNKNOWN and not older_launcher) or bool(record.get("met_save"))
+    base_rows = file_rows_now   # what a waiting change has to replace
     if tried:
         result, new_stamp, merged = write_rows(cfg, {k: v for k, (v, _r) in writes.items()}, warn, expected=stamp)
         behind = result in ("failed", "behind") and new_stamp != stamp   # a Save landed during this look: older than
         if behind and isinstance(merged, dict):
-            base = {k: v for k, v in merged.items() if k in ROWS}   # the file as that write found it
+            base_rows = {k: v for k, v in merged.items() if k in ROWS}   # the file as that write found it
         if result == "ok":
             file_stamp = new_stamp if new_stamp is not None else "written"
             file_rows_now = {k: v for k, v in (merged or {}).items() if k in ROWS}
-            looked = record.get("moved_from", record.get("stamp"))   # (a move: the stamp the other folder's had)
-            moved_on = (not _same_copy(stamp, looked)) if "moved_from" in record else stamp != looked
-            if raw is not None and moved_on and looked != UNKNOWN and not older_launcher:
-                # The file moved while these changes waited, and the Save left their rows as the change found them:
-                # written now. The launcher can't tell that Saves changed such a row away and back (a known
-                # window): said, so the player can set it again.
-                over = sorted(set(missed) & waited, key=ROWS.index)
+            if met:
+                over = [k for k in mine if k not in replaced_mine and
+                        any(k in _sources_of(row) for row in writes)]
             writes = {}
     else:
         writes = {}   # before the welcome's answer the launcher's values are not changes of the rows (#1122)
-    record_now = _keep_pending(now, set(writes), base)
+    record_now = _keep_pending(now, set(writes), base_rows)
+    if writes and isinstance(base, dict):   # (still waiting: its settings keep the values they differ from)
+        record_now["written_launcher"] = {**record_now["written_launcher"],
+                                          **{k: base[k] for k in mine if k not in replaced_mine and k in base}}
+        if met and set(mine) - set(replaced_mine):
+            record_now["met_save"] = True
+    cfg._graphics_lines = {"written": {k: mine[k] for k in over},
+                           "replaced": {k: list(v) for k, v in replaced_mine.items()}}
     if writes:   # newer than the file as it is now (the render rows as one group)
         rows = (set(writes) | set(RENDER)) if set(writes) & set(RENDER) else set(writes)
         record_now["unseen"] = {k: [file_rows_now.get(k), now["wanted"].get(k), stamp] for k in rows}
@@ -1294,7 +1305,18 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
                    file_stamp if file_stamp not in (None, "written") else (stamp if stamp is not None else None))
     if not stored:
         return False
+
+    def say_written():
+        if over:
+            names = ", ".join(dict.fromkeys(_key_label(k) for k in over))
+            items = ", ".join(f"{_key_label(k)} {_setting_label(k, mine[k])} over "
+                              f"{_value_label(_row_of_key(k), file_before[_row_of_key(k)]) if _row_of_key(k) in file_before else 'not set'}"
+                              for k in over)
+            safe_log(f"Your launcher change of {names} waited for the in-game graphics settings; it is written now "
+                     f"({items}). The game saved them too: if you changed {names} in the game, set it again there.")
+
     if not new_file:
+        say_written()   # (a change that waited over a Save seen at an earlier look, written now)
         return False
     fsr1 = _is_regpu_fsr1(values)
     shown = {k: v for k, v in held.items() if k in news and k not in was_held and
@@ -1308,18 +1330,16 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
             safe_log("FSR 1 settings kept for ReGPU.")
         if applied:
             safe_log("Applied the graphics settings saved in the game's pause menu.")
-    if superseded:
-        key, mine, theirs = superseded
-        label = schema.BY_KEY[key].label if key in schema.BY_KEY else key
-        saved = ", ".join(dict.fromkeys(_row_label(row) for row in PAIR[1:] if row in news)) or "Output"
-        safe_log(f"Your launcher change of {label} ({_setting_label(key, mine)}) waited for the in-game graphics "
-                 f"settings, and the game saved {saved} after it, at {_setting_label(key, theirs)}: that Save is "
-                 f"newer, so {label} is {_setting_label(key, theirs)} again. Set it again to keep your change.")
-    if over:
-        names = ", ".join(dict.fromkeys(_row_label(row) for row in over))
-        safe_log(f"Your launcher change of {names} waited for the in-game graphics settings while the game saved them; "
-                 f"it is written now ({_over_list(over, missed, file_before)}). If you changed {names} in the game "
-                 "after that change, set it again there.")
+    if replaced_mine:
+        yours = ", ".join(f"{_key_label(k)} ({_setting_label(k, v)})" for k, (v, _now) in replaced_mine.items())
+        now_ = ", ".join(f"{_key_label(k)} {_setting_label(k, n)}" for k, (_v, n) in replaced_mine.items())
+        rows_ = {row for row in ROWS if row in news and row not in held} | (
+            {"output"} if set(taken) & {"resolution", "fsr3_output_resolution", "fh1_output_resolution"} else set())
+        saved = ", ".join(SCREEN_NAMES.get(row, _row_label(row)) for row in ROWS if row in rows_)
+        safe_log(f"Your launcher change of {yours} did not reach the in-game graphics settings before the game saved "
+                 f"them, and the game's Save ({saved}) set {now_}, which the launcher shows now. Set it again to keep "
+                 "your change.")
+    say_written()
     replaced = {row: who for row, who in replaced.items() if row in missed and missed[row] != file_before.get(row)}
     if replaced:
         # The record of the start's own values outlived its session (the launcher ended while that game ran): the
@@ -1352,6 +1372,26 @@ def _over_list(rows, written, before, word="over") -> str:
         return "not set" if value is None else _value_label(row, value)
     return ", ".join(f"{_row_label(row)} {shown(row, written.get(row))} {word} {shown(row, before.get(row))}"
                      for row in rows)
+
+
+SCREEN_NAMES = {"output": "Output", "upscaler": "Upscaling", "anti_aliasing": "Anti-aliasing",
+                "resolution_scale": "MSAA scene resolution"}   # the file rows as the game's screen names them
+
+
+def _key_label(key) -> str:
+    setting = schema.BY_KEY.get(key)
+    return setting.label if setting else key
+
+
+def _row_of_key(key) -> str:
+    """The file row a launcher setting goes into (the pair's settings: Upscaling's or Anti-aliasing's)."""
+    if key in ("resolution", "fsr3_output_resolution", "fh1_output_resolution"):
+        return "output"
+    if key == "forza_antialiasing":
+        return "anti_aliasing"
+    if key in PAIR_SOURCES:
+        return "upscaler"
+    return key
 
 
 def _setting_label(key, value) -> str:

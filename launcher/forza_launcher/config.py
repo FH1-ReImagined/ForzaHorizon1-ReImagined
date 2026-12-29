@@ -209,8 +209,12 @@ def _merge_graphics_record(base, mine, theirs, merged, folder=None):
             settings[key] = json.loads(json.dumps(side[key]))
     if keep:   # the waiting change's marks go with its value: the next look decides it as the other window would
         launcher, wanted = record.setdefault("launcher", {}), record.setdefault("wanted", {})
+        lost_base = lost.get("written_launcher") if isinstance(lost.get("written_launcher"), dict) else {}
+        base = record.setdefault("written_launcher", {})
         for key in keys:
             launcher[key] = ingame.PENDING
+            if key in lost_base:
+                base[key] = json.loads(json.dumps(lost_base[key]))   # (what that change's settings differ from)
         unseen_now = dict(record.get("unseen") or {})
         for row in keep:
             if row in (lost.get("wanted") or {}):

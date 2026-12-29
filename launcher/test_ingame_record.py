@@ -2462,11 +2462,11 @@ class RoundNineTests(RecordBase):
         self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["forza_antialiasing"]), ("1080p", "smaa"))
         self.assertEqual(self.rows()["output"], "1080p")
         self.assertFalse([n for n in notes if "is written now" in n], notes)
-        line = [n for n in notes if "that Save is newer" in n]
+        line = [n for n in notes if "did not reach the in-game graphics settings before the game saved them" in n]
         self.assertEqual(len(line), 1, notes)
         self.assertIn("Resolution preset (1440p)", line[0])
         self.assertIn("Anti-aliasing", line[0])
-        self.assertIn("Resolution preset is 1080p again", line[0])
+        self.assertIn("set Resolution preset 1080p", line[0])
         self.assert_agree()
 
     def test_a_waiting_fsr3_output_replaced_by_a_later_save_of_the_fsr3_mode_is_said(self):
@@ -2484,7 +2484,7 @@ class RoundNineTests(RecordBase):
         self.assertEqual((self.cfg.settings["fsr3_mode"], self.cfg.settings["fsr3_output_resolution"],
                           self.cfg.settings["resolution"]), ("performance", "1440p", "1080p"))
         self.assertFalse([n for n in notes if "is written now" in n], notes)
-        line = [n for n in notes if "that Save is newer" in n]
+        line = [n for n in notes if "did not reach the in-game graphics settings before the game saved them" in n]
         self.assertEqual(len(line), 1, notes)
         self.assertIn("FSR 3 output resolution", line[0])
         self.assertNotIn("Resolution preset", line[0])
@@ -2505,10 +2505,170 @@ class RoundNineTests(RecordBase):
             self.assertEqual(set(self.cfg.d["graphics_rows"]["held"]), {"upscaler", "anti_aliasing"})
             self.assertNotIn("resolution", ingame.in_game_notes(self.cfg))
             self.assertNotIn("resolution_scale", ingame.in_game_notes(self.cfg))
+            # (intended: the start runs that Save's Output and MSAA scene resolution now, so they are taken in)
+            self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["resolution_scale"]), ("1080p", 2))
             self.cfg.settings["resolution"] = "1440p"
             self.cfg.save()
             self.take_in(quiet=True)
             self.assertEqual((self.cfg.settings["resolution"], self.rows()["output"]), ("1440p", "1440p"))
+
+
+class RoundTenTests(RecordBase):
+    """The status line after a look that found a launcher change waiting and a Save in the file: a change whose
+    settings the take-in changed is said to be replaced (naming only the settings the player changed), one still the
+    player's that went into the file is said to be written, and nothing is said about an order the code can't
+    know."""
+
+    lock_writes = RoundEightTests.lock_writes
+
+    def wait(self, change):
+        self.cfg.settings.update(change)
+        with self.lock_writes():
+            self.cfg.save()
+
+    def look(self):
+        notes = []
+        ingame.import_pending(self.cfg, notes.append, self.fail)
+        return notes
+
+    def start_at(self, **settings):
+        self.cfg.settings.update(settings)
+        self.take_in()
+        self.cfg.save()
+
+    def replaced(self, notes):
+        return [n for n in notes if "did not reach the in-game graphics settings before the game saved them" in n]
+
+    def test_turning_fsr3_off_replaced_by_a_save_names_no_preset_change(self):
+        # FSR 3 Quality at FSR 3 output 1440p, Resolution preset 4K from before; FSR 3 turned off in the launcher while
+        # the file is locked; the game saves Upscaling Off at 1440p. The player never changed the preset.
+        for order in ("wait, then Save", "Save, then change"):
+            with self.subTest(order=order):
+                self.setUp()
+                self.start_at(present_effect="fsr3", fsr3_mode="quality", fsr3_output_resolution="1440p",
+                              resolution="4k")
+                if order == "wait, then Save":
+                    self.wait({"present_effect": "bilinear"})
+                    self.game_save(output="1440p", upscaler="off", anti_aliasing="game")
+                    notes = self.look()
+                else:
+                    self.game_save(output="1440p", upscaler="off", anti_aliasing="game")
+                    notes = []
+                    self.cfg.on_graphics_taken_in = lambda _k, n=(): notes.extend(t for t, _e in n)
+                    self.cfg.settings["present_effect"] = "bilinear"
+                    self.cfg.save()   # finds the Save: looks at once
+                self.assertEqual(self.cfg.settings["present_effect"], "bilinear")
+                self.assertFalse([n for n in notes if "Resolution preset" in n], notes)
+                self.assertFalse([n for n in notes if "after it" in n], notes)
+                self.assert_agree()
+
+    def test_a_waiting_fsr3_output_replaced_by_a_save_that_turns_fsr3_on_is_said_replaced(self):
+        # Off, preset 1080p, FSR 3 output 1440p; FSR 3 output 4K waits; the game saves FSR 3 Quality at Output 1080p:
+        # FSR 3's output is 1080p now, the player's 4K is replaced, nothing is "written".
+        self.start_at(present_effect="bilinear", fsr3_mode="quality", resolution="1080p", fsr3_output_resolution="1440p")
+        self.wait({"fsr3_output_resolution": "4k"})
+        self.game_save(output="1080p", upscaler="fsr3_quality", anti_aliasing="integrated")
+        notes = self.look()
+        self.assertEqual(self.cfg.settings["fsr3_output_resolution"], "1080p")
+        self.assertFalse([n for n in notes if "is written now" in n], notes)
+        line = self.replaced(notes)
+        self.assertEqual(len(line), 1, notes)
+        self.assertIn("FSR 3 output resolution", line[0])
+        self.assertNotIn("Resolution preset", line[0])
+        self.assert_agree()
+
+    def test_a_preset_change_under_fsr3_then_a_save_that_turns_fsr3_off(self):
+        # With FSR 3 on the preset is in no row of the file, so its change waits for nothing; the game's later Save of
+        # Upscaling Off at 1440p sets it, as any Save made after a change, and nothing is said to be written.
+        self.start_at(present_effect="fsr3", fsr3_mode="quality", resolution="1080p", fsr3_output_resolution="1440p")
+        self.wait({"resolution": "4k"})
+        self.assertEqual(ingame.waiting(self.cfg), set())
+        self.game_save(output="1440p", upscaler="off", anti_aliasing="game")
+        notes = self.look()
+        self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["resolution"]), ("bilinear", "1440p"))
+        self.assertFalse([n for n in notes if "is written now" in n], notes)
+        self.assertFalse(self.replaced(notes), notes)
+        self.assert_agree()
+
+    def test_a_waiting_pair_change_replaced_by_a_save_of_another_fsr3_mode_is_said_replaced(self):
+        for change in ({"present_effect": "bilinear"}, {"fsr3_mode": "balanced"}):
+            with self.subTest(**change):
+                self.setUp()
+                self.start_at(present_effect="fsr3", fsr3_mode="quality", resolution="1080p",
+                              fsr3_output_resolution="1440p")
+                self.wait(change)
+                self.game_save(output="1440p", upscaler="fsr3_performance", anti_aliasing="integrated")
+                notes = self.look()
+                self.assertEqual((self.cfg.settings["present_effect"], self.cfg.settings["fsr3_mode"]),
+                                 ("fsr3", "performance"))
+                self.assertFalse([n for n in notes if "is written now" in n], notes)
+                line = self.replaced(notes)
+                self.assertEqual(len(line), 1, notes)
+                self.assertIn(schema.BY_KEY[next(iter(change))].label, line[0])
+                self.assertNotIn("Resolution preset", line[0])
+                self.assert_agree()
+
+    def test_a_held_pair_saved_with_a_new_output(self):
+        # DLSS Quality saved at a new Output 1080p on an NVIDIA card without RTX: the pair is held, and the Save's new
+        # Output is the Resolution preset's (the launcher's mode). Once the card runs DLSS, that Output is DLSS's
+        # output too; the preset keeps it, as the player picked it in the game.
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"],
+                                        "fh1_output_resolution": schema.BY_KEY["fsr3_output_resolution"]}):
+            self.cfg.gpu["vendor"] = "nvidia"
+            self.cfg.settings.update(resolution="1440p", fh1_output_resolution="4k")
+            with patch.object(ingame.dlss, "supported", return_value=False):
+                self.start_at()
+                self.game_save(output="1080p", upscaler="quality", anti_aliasing="integrated")
+                self.take_in(quiet=True)
+                self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["fh1_output_resolution"]),
+                                 ("1080p", "4k"))
+            with patch.object(ingame.dlss, "supported", return_value=True):
+                self.take_in()
+                self.assertEqual((self.cfg.settings["fh1_upscaler"], self.cfg.settings["fh1_output_resolution"],
+                                  self.cfg.settings["resolution"]), ("quality", "1080p", "1080p"))
+
+    def test_a_waiting_change_still_the_players_is_said_written(self):
+        # The known window: Frame rate 90 waits, the game Saves 120 then 60; the look writes 90 and says so.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.wait({"frame_rate": 90})
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60")
+        notes = self.look()
+        self.assertEqual((self.cfg.settings["frame_rate"], self.rows()["frame_rate"]), (90, "90"))
+        self.assertTrue([n for n in notes if "it is written now (Frame rate 90 over 60)" in n], notes)
+        self.assertFalse(self.replaced(notes), notes)
+
+    def test_a_change_still_waiting_after_a_look_is_said_written_when_it_goes_in(self):
+        # Frame rate 90 waits; the game Saves 120 then 60; a look while the file is still locked can't write it; the
+        # next look writes it and says so.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.wait({"frame_rate": 90})
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60")
+        with self.lock_writes():
+            ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)   # (the warning: still locked)
+        notes = self.look()
+        self.assertEqual(self.rows()["frame_rate"], "90")
+        self.assertTrue([n for n in notes if "it is written now (Frame rate 90 over 60)" in n], notes)
+
+    def test_a_waiting_output_change_wins_at_a_card_swap(self):
+        # DLSS saved on an AMD card: all four rows held. Resolution preset 1440p set with the file locked. Then an
+        # NVIDIA card without RTX (only the pair held): the waiting preset is newer than the old Save's Output, so it
+        # stays and goes into the file; the old Save's MSAA scene resolution, which runs now, is taken in.
+        with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}), \
+                patch.object(ingame.dlss, "supported", return_value=False):
+            self.cfg.gpu["vendor"] = "amd"
+            self.cfg.save()
+            self.game_save(output="1080p", upscaler="quality", anti_aliasing="integrated", resolution_scale="2")
+            self.take_in(quiet=True)
+            self.wait({"resolution": "1440p"})
+            self.cfg.gpu["vendor"] = "nvidia"
+            self.take_in(quiet=True)
+            self.assertEqual((self.cfg.settings["resolution"], self.rows()["output"]), ("1440p", "1440p"))
+            # (the waiting change of the group is newer than the old Save for all four rows: Render scale stays)
+            self.assertEqual(self.cfg.settings["resolution_scale"], 1)
 
 
 if __name__ == "__main__":
