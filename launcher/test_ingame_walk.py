@@ -20,6 +20,10 @@ same are walked once), and after each step the invariants of ingame.py are check
    also after a move to a copy of the file as the launcher last saw it). The baseline leaves out the rows the
    walk's own start model does not apply (held), not the record's held rows.
 
+8. the status line after a look tells the truth about a waiting change: each setting it calls written holds the
+   player's own latest launcher value, in the launcher and in the file's row for it, and each it calls replaced was
+   changed by the player in the launcher and no longer holds that value.
+
 One model input comes from the launcher itself: which rows it holds as its own settings give them (ingame.rows_of,
 in World.remember), for the ledger's "a Save back to the launcher's own fallback value is no change".
 
@@ -186,6 +190,7 @@ class World:
         self.wrote = {}
         self.look_read = False
         self.unlooked = False     # the file was deleted by hand since the launcher's last look
+        self.player = {}          # setting -> the player's latest launcher value of it (invariant 8)
         self.observed = {}        # the file as a refused write of the launcher read it back since its last look
         self.known_all = None
 
@@ -257,13 +262,24 @@ class World:
                 del wrote[row]
         self.wrote = wrote
 
+    def all_settings(self):
+        return {k: self.cfg.settings.get(k) for k in (*ingame.LAUNCHER_ROWS, *ingame.RENDER_SOURCES)}
+
+    def player_changed(self, before):
+        """The player's own latest launcher value of each setting a launcher change moved (invariant 8)."""
+        for key, value in self.all_settings().items():
+            if before.get(key) != value:
+                self.player[key] = value
+
     def launcher(self, change):
         """A launcher change as the page makes it: the look first, then the change, then the save."""
         self.look()
         before = self.tracked()
+        before_all = self.all_settings()
         change(self.cfg)
         after = self.tracked()
         moved = [key for key in TRACKED if after[key] != before[key]]
+        self.player_changed(before_all)
         if set(moved) & set(RENDER_KEYS):   # the render rows go as one: the launcher's change of one is of them all
             moved = sorted(set(moved) | set(RENDER_KEYS))
         for key in moved:
@@ -426,13 +442,14 @@ class World:
         cfg.d = zlib.compress(json.dumps(cfg.d).encode())   # small while it waits in the frontier
         return (cfg, zlib.compress(self.path.read_bytes()) if self.path.exists() else None, files,
                 (self.session, self.locked, self.armed, dict(self.ledger), dict(self.seen), self.tick,
-                 dict(self.waiting_file), json.dumps([self.known, self.wrote, self.unlooked, self.observed, self.known_all])))
+                 dict(self.waiting_file), json.dumps([self.known, self.wrote, self.unlooked, self.observed, self.known_all,
+                                                       self.player])))
 
     def restore(self, snap):
         cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting,
                                     known) = snap
         self.waiting_file = dict(waiting)
-        self.known, self.wrote, self.unlooked, self.observed, self.known_all = json.loads(known)
+        self.known, self.wrote, self.unlooked, self.observed, self.known_all, self.player = json.loads(known)
         self.wrote = {r: tuple(v) for r, v in self.wrote.items()}
         packed, cfg.d = cfg.d, None
         self.cfg = copy_config(cfg)
@@ -469,7 +486,7 @@ class World:
                            sorted(self.ledger.items()), sorted(self.waiting_file.items()),
                            getattr(self.cfg, "_graphics_write_state", None) is not None,
                            {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}, self.known, self.wrote,
-                           self.unlooked, self.observed, self.known_all],
+                           self.unlooked, self.observed, self.known_all, self.player],
                           sort_keys=True, default=str)
 
 
@@ -495,11 +512,13 @@ class Walk:
 
         def reset():
             w.look()
+            before_all = w.all_settings()
             w.cfg.replace_settings({**schema.defaults(), **config_mod.FIRST_RUN,
                                     "swap_post_effect": "fxaa"})   # (the walk's post effect, kept)
             w.cfg.graphics_reset = True   # as MainWindow.reset_settings: every row is the newest change
             for key in TRACKED:   # Reset sets every setting: the newest change of each
                 w.ledger[key] = ("L", w.cfg.settings.get(key), None)
+            w.player_changed(before_all)
             w.cfg.save()
             w.note_file_values()
 
@@ -512,12 +531,14 @@ class Walk:
         def backend():
             # Use Direct3D 12 / Use Vulkan (ui/pages.py): apply_external + flush, no look first.
             before = w.tracked()
+            before_all = w.all_settings()
             if w.cfg.settings.get("gpu_backend", "vulkan") == "vulkan":
                 w.cfg.settings["gpu_backend"] = "d3d12"
                 w.cfg.settings.update(antialiasing.for_backend(w.cfg.settings))
             else:
                 w.cfg.settings["gpu_backend"] = "vulkan"
             moved = [key for key in TRACKED if w.cfg.settings.get(key) != before[key]]
+            w.player_changed(before_all)
             if set(moved) & set(RENDER_KEYS):   # the render rows go as one (the Graphics API is not one of them)
                 moved = sorted(set(moved) | set(RENDER_KEYS))
             for key in moved:
@@ -637,6 +658,9 @@ class Walk:
             "g-scale": save({"resolution_scale": "2"}), "g-output": save({"output": "1080p"}),
             "native": toggle("forza_antialiasing", "game", "fsr3_native"),
             "fsr3": toggle("present_effect", "bilinear", "fsr3"),
+            "fsr3out": toggle("fsr3_output_resolution", "4k", "1440p"),
+            **({"dlssout": toggle("fh1_output_resolution", "1440p", "4k")}
+               if "fh1_output_resolution" in schema.BY_KEY else {}),
             "g-smaa": save_pair("smaa"), "g-game": save_pair("game"), "g-fsr1": save_fsr1,
             "lock": lock, "i-write": arm("write"), "i-replace": arm("replace"), "i-read": arm("read"),
             "i-between": arm("between"), "damage": damage, "delete": delete,
@@ -709,12 +733,14 @@ class Walk:
             rows_then, known = read_rows(folder / ingame.FILENAME), (world.known, dict(world.observed),
                                                                      world.known_all)
             world.looking, world.look_read = True, False
+            cfg._graphics_lines = {}
             try:
                 return real_import(cfg, *args, **kwargs)
             finally:
                 world.looking = False
                 world.free_look = not world.locked and not world.injected
                 w.check_seven(cfg, before, rows_then, known)
+                w.check_eight(cfg)
                 record = cfg.d.get("graphics_rows") or {}
                 if record.get("folder") == str(folder) and record.get("stamp") == world.stamp(folder):
                     world.remember(read_rows(folder / ingame.FILENAME), cfg)   # (with what the look wrote)
@@ -748,6 +774,28 @@ class Walk:
         for key in set(old) | set(new):
             if key in ingame.ROWS and old.get(key) != new.get(key) and new.get(key) != wanted.get(key):
                 self.problem(f"2: wrote {key}={new.get(key)!r}, the launcher has {wanted.get(key)!r}")
+
+    def check_eight(self, cfg):
+        """Invariant 8, at each look: what its status line calls written or replaced (the launcher's report of it)."""
+        lines = getattr(cfg, "_graphics_lines", None) or {}
+        rows = read_rows(Path(cfg.data_home()) / ingame.FILENAME)
+        fsr3 = cfg.settings.get("present_effect") == "fsr3"
+        for key, value in (lines.get("written") or {}).items():
+            if key not in self.w.player or self.w.player[key] != value or cfg.settings.get(key) != value:
+                self.problem(f"8: the line calls {key}={value!r} written, the player's is "
+                             f"{self.w.player.get(key)!r} and the launcher shows {cfg.settings.get(key)!r}")
+            row = {"resolution": None if fsr3 else "output", "fsr3_output_resolution": "output" if fsr3 else None
+                   }.get(key, key if key in ("frame_rate", "world_car_detail", "world_shadow_filter") else None)
+            held_value = value if row == "output" else str(value)
+            if row == "output" and value not in RENDER_VALUES["output"] or \
+                    row and row != "output" and not valid_at_start(row, held_value):
+                held_value = None   # a value the file can't hold: written as the row removed
+            if row and rows.get(row) != held_value:
+                self.problem(f"8: the line calls {key}={value!r} written, the file holds {row}={rows.get(row)!r}")
+        for key, (yours, now) in (lines.get("replaced") or {}).items():
+            if self.w.player.get(key) != yours or cfg.settings.get(key) == yours:
+                self.problem(f"8: the line calls the player's {key}={yours!r} replaced, the player's is "
+                             f"{self.w.player.get(key)!r} and the launcher shows {cfg.settings.get(key)!r}")
 
     def check_seven(self, cfg, before, rows_then, known):
         """Invariant 7, at each look: a setting the look changed comes from a row the file holds otherwise than when
@@ -874,7 +922,8 @@ class WalkTests(unittest.TestCase):
     CI_DEPTH = 3
     # The events walked in CI at CI_DEPTH (every event at depth 2); FORZA_WALK_EVENTS=all walks every event deeper.
     CI_EVENTS = ("car", "fr90", "scale", "default", "smaa", "backend", "play", "exit", "switch-copy", "restart",
-                 "update", "g-car", "g-fr60", "g-scale", "g-smaa", "g-fsr1", "lock", "i-write", "i-replace", "i-read",
+                 "update", "g-car", "g-fr60", "g-scale", "g-smaa", "g-fsr1", "fsr3out", "lock", "i-write",
+                 "i-replace", "i-read",
                  "i-between", "damage", "delete")
     CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away", "FSR 3 on",
                  "fallback")
