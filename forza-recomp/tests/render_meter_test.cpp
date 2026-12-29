@@ -124,6 +124,7 @@ void FrameParts() {
   main_now.wall = 33'000'000;
   main_now.cpu = 9'000'000;
   main_now.queue = 100'000;
+  main_now.queue_cpu = 100'000;
   main_now.sync = 1'000'000;
   const rm::Frame f = rm::Between(33'400'000, 18'000'000, true, now, before, 1800, 860,
                                   main_now, main_before);
@@ -161,6 +162,7 @@ rm::Frame Typical() {
   f.main_cpu_ms = 9.0;
   f.main_sync_ms = 0;
   f.main_queue_ms = 3.0;
+  f.main_queue_cpu_ms = 3.0;  // QueueOnCpu(3.0, 9.0)
   f.main_vblank_ms = 20.0;
   return f;
 }
@@ -213,15 +215,15 @@ void MinuteLine() {
 // What the build or the settings do not time is left out or named, never printed as 0.
 void NotTimed() {
   const rm::Frame f = Typical();
+  // The disc build: no draw calls counted; the main loop's waits are timed as in Title Update 4.
   rm::Timed disc;
   disc.draws = false;
-  disc.main_waits = false;
   const std::string d = OneMinute(f, disc);
   CHECK(d.find("draw calls") == std::string::npos);
-  CHECK(d.find("860 command lists") != std::string::npos);
-  CHECK(d.find("queue") == std::string::npos && d.find("waiting for the vblank") == std::string::npos);
-  CHECK(d.find("a frame: 33.0 ms = 9.0 CPU + 0.0 render sync + 24.0 off the CPU in no timed wait "
-               "(its vblank wait is in it)") != std::string::npos);
+  CHECK(d.find("(CPU 18.0 ms, 860 command lists, 2.0 GPU waits)") != std::string::npos);
+  CHECK(d.find("a frame: 33.0 ms = 6.0 busy + 3.0 yielding for room in the render thread's queue + "
+               "0.0 render sync + 20.0 waiting for the vblank + 4.0 off the CPU in no timed wait") !=
+        std::string::npos);
   // FORZA_GPU_WAIT=spin: no GPU wait time, no busy.
   rm::Timed spin;
   spin.gpu = false;
@@ -262,10 +264,39 @@ void QueueOffCpu() {
   rm::Frame f = Typical();
   f.main_cpu_ms = 2.0;
   f.main_queue_ms = 5.0;
+  f.main_queue_cpu_ms = rm::Ms(rm::QueueOnCpu(5'000'000, 2'000'000));
+  CHECK(Near(f.main_queue_cpu_ms, 2.0));
+  CHECK(rm::QueueOnCpu(-1, 5) == 0 && rm::QueueOnCpu(3, -1) == 0 && rm::QueueOnCpu(3, 5) == 3);
   CHECK(Near(f.MainBusy(), 0.0));
   CHECK(Near(f.MainOff(), 33.0 - 2.0 - 0.0 - 20.0 - 3.0));
   CHECK(Near(f.MainBusy() + f.main_queue_ms + f.main_sync_ms + f.main_vblank_ms + f.MainOff(),
              f.main_ms));
+}
+
+// The queue rule is applied per main frame, so the minute's busy is the rows' busy: 1,800 frames at
+// 2.5 ms of CPU and one that yielded 900 ms with 100 ms on the CPU.
+void QueueRulePerFrame() {
+  rm::Minute m;
+  rm::Frame f = Typical();
+  f.main_cpu_ms = 2.5;
+  f.main_queue_ms = f.main_queue_cpu_ms = 0;
+  f.main_ms = 33.3;
+  f.main_vblank_ms = 30.0;
+  for (int i = 0; i < 1800; ++i) m.OnFrame(f, 0.033 * i);
+  rm::Frame stall = f;
+  stall.main_ms = 1000.0;
+  stall.main_cpu_ms = 100.0;
+  stall.main_queue_ms = 900.0;
+  stall.main_queue_cpu_ms = rm::Ms(rm::QueueOnCpu(900'000'000, 100'000'000));
+  CHECK(Near(stall.MainBusy(), 0.0) && Near(stall.MainOff(), 1000.0 - 100.0 - 30.0 - 800.0));
+  m.OnFrame(stall, 61);
+  const double rows_busy = (1800 * f.MainBusy() + stall.MainBusy()) / 1801;  // 2.4986
+  const std::string line = m.Line(61);
+  std::printf("%s\n", line.c_str());
+  char want[64];
+  std::snprintf(want, sizeof(want), "= %.1f busy + %.1f yielding", rows_busy, 900.0 / 1801);
+  CHECK(line.find(want) != std::string::npos);
+  CHECK(line.find("= 2.5 busy + 0.5 yielding") != std::string::npos);  // not 2.0 (sums: 2.06)
 }
 
 // The sleeps' CPU share is the minute's own once it has a sampled loop, the last minute's before.
@@ -306,10 +337,9 @@ void CsvRow() {
   CHECK(unknown.rfind("1.0000,2.0000,33.300,,,", 0) == 0);
   rm::Timed disc;
   disc.draws = false;
-  disc.main_waits = false;
   const std::string d = rm::CsvRow(Typical(), 1, 2, disc);
   CHECK(Count(d, ',') == Count(header, ','));
-  CHECK(d.find(",2,,860,1,33.000,9.000,,,0.000,,\n") != std::string::npos);
+  CHECK(d.find(",2,,860,1,33.000,9.000,6.000,3.000,0.000,20.000,4.000\n") != std::string::npos);
 }
 
 }  // namespace
@@ -323,6 +353,7 @@ int main() {
   NotTimed();
   SleepShareByMinute();
   QueueOffCpu();
+  QueueRulePerFrame();
   CsvRow();
   std::printf("render meter: all passed\n");
   return 0;

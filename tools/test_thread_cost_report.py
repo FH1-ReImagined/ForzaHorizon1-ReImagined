@@ -149,6 +149,40 @@ class Report(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("parts add up: 30 of 30 rows", out)
 
+    def test_off_below_zero_fails(self):
+        path = self.csv([row(i / 30, busy_ms="17.100", off_ms="-0.100") for i in range(1, 31)])
+        code, out = run([path, "--check"])
+        self.assertEqual(code, 1)
+        self.assertIn("off the CPU in no timed wait below 0", out)
+
+    def test_unknown_rows_are_not_zeros(self):
+        # Half the rows have busy and off unknown: the split is over the other half and adds up,
+        # and an average below the floor is not pulled toward 0 by them.
+        lines = [row(i / 30, busy_ms="17.100", off_ms="-0.100") for i in range(1, 16)]
+        lines += [row(i / 30, busy_ms="", off_ms="") for i in range(16, 31)]
+        code, out = run([self.csv(lines), "--check"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("busy 17.100", out)
+        self.assertIn("(the 15 of 30 frames where busy and off are known)", out)
+        self.assertIn("below 0: -0.100", out)
+
+    def test_main_loop_proc_disagrees(self):
+        path = self.csv([row(i / 30) for i in range(1, 301)])
+        threads = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+        self.files.append(threads.name)
+        # The render thread agrees (540 ms a second); the main loop's /proc CPU is 20% above the
+        # meter's 9 ms a frame (270 ms a second).
+        for s in range(0, 12):
+            threads.write(json.dumps({"t": 1000 + s, "th": {
+                "11": ["XThread", 0, int(s * 540e6), 0, 0, 0, 0],
+                "12": ["XThread", 0, int(s * 324e6), 0, 0, 0, 0]}}) + "\n")
+        threads.close()
+        code, out = run([path, "--threads", threads.name, "--render-tid", "11", "--main-tid", "12",
+                         "--check"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("main thread CPU: meter", out)
+        self.assertNotIn("render thread CPU: meter", out)
+
     def test_unknown_cpu(self):
         path = self.csv([row(i / 30, cpu_ms="", busy_ms="", off_ms="", main_busy_ms="",
                              main_off_ms="")

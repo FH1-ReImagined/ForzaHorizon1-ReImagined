@@ -29,8 +29,8 @@
 // The main loop's frame (one call of its frame time function to the next) splits the same way:
 //   frame = busy + its queue wait + render sync + its vblank wait + off
 // where the queue wait (yields for room in the render thread's queue) is taken to be on the CPU up
-// to its CPU time (a yield returns at once while a core is free) and busy is its CPU time less that. Its vblank
-// wait and its queue wait are hooked in the Title Update 4 build only.
+// to that main frame's CPU time (a yield returns at once while a core is free; QueueOnCpu, per main
+// frame) and busy is its CPU time less that. Both game versions hook the vblank and queue waits.
 #pragma once
 
 #include <algorithm>
@@ -150,12 +150,17 @@ class Clock {
 
 // The main loop's numbers, summed since the start (ns; its frames are the calls of the frame time
 // function, frame_time.cpp).
+// The part of one main frame's queue wait counted on the CPU: all of it, up to that frame's CPU time.
+inline int64_t QueueOnCpu(int64_t queue_ns, int64_t cpu_ns) {
+  return std::clamp<int64_t>(queue_ns, 0, std::max<int64_t>(cpu_ns, 0));
+}
+
 struct MainTotals {
   uint64_t frames = 0;
   int64_t wall = 0;    // from one main frame's start to the next
   int64_t cpu = 0;     // its CPU time in them
-  int64_t queue = 0;   // yielding for room in the render thread's queue (sub_82424B80), taken to be
-                       // on the CPU
+  int64_t queue = 0;   // yielding for room in the render thread's queue (sub_82424B80)
+  int64_t queue_cpu = 0;  // of it on the CPU: QueueOnCpu of each main frame
   int64_t sync = 0;    // blocked: render sync and the wait for a held render pass
   int64_t vblank = 0;  // blocked: its wait for the vblank's release (the frame cap)
 };
@@ -163,7 +168,6 @@ struct MainTotals {
 // What the build and the settings let the meter time (the line leaves out what it does not).
 struct Timed {
   bool draws = true;        // D3D draw calls are counted (Title Update 4)
-  bool main_waits = true;   // the main loop's queue and vblank waits are hooked (Title Update 4)
   bool sleeps_cpu = true;   // the sleeps' CPU time is read (a precise thread clock)
   bool gpu = true;          // the GPU waits are timed (not FORZA_GPU_WAIT=spin)
 };
@@ -178,7 +182,8 @@ struct Frame {
   double hud_ms = 0;
   uint32_t gpu_waits = 0, draws = 0, lists = 0;
   uint32_t main_frames = 0;
-  double main_ms = 0, main_cpu_ms = 0, main_queue_ms = 0, main_sync_ms = 0, main_vblank_ms = 0;
+  double main_ms = 0, main_cpu_ms = 0, main_queue_ms = 0, main_queue_cpu_ms = 0, main_sync_ms = 0,
+         main_vblank_ms = 0;
 
   double Blocked() const { return gpu_blocked_ms + (main_frame_ms - main_frame_cpu_ms) + hud_ms; }
   double Waits() const { return gpu_ms + main_frame_ms + hud_ms; }
@@ -188,11 +193,11 @@ struct Frame {
   double Busy() const { return cpu_ms - (gpu_ms - gpu_blocked_ms) - main_frame_cpu_ms; }
   // Neither on a CPU nor in a timed wait's blocked part.
   double Off() const { return ms - cpu_ms - Blocked(); }
-  // The queue wait on the CPU: all of it, up to the CPU time.
-  double MainQueueCpu() const { return std::min(main_queue_ms, std::max(main_cpu_ms, 0.0)); }
-  double MainBusy() const { return main_cpu_ms - MainQueueCpu(); }
+  // The queue wait on the CPU: each main frame's, up to its CPU time (QueueOnCpu), summed.
+  double MainBusy() const { return main_cpu_ms - main_queue_cpu_ms; }
   double MainOff() const {
-    return main_ms - main_cpu_ms - main_sync_ms - main_vblank_ms - (main_queue_ms - MainQueueCpu());
+    return main_ms - main_cpu_ms - main_sync_ms - main_vblank_ms -
+           (main_queue_ms - main_queue_cpu_ms);
   }
 };
 
@@ -220,6 +225,7 @@ inline Frame Between(int64_t frame_ns, int64_t cpu_ns, bool cpu_known, const Tot
   f.main_ms = Ms(main_now.wall - main_before.wall);
   f.main_cpu_ms = Ms(main_now.cpu - main_before.cpu);
   f.main_queue_ms = Ms(main_now.queue - main_before.queue);
+  f.main_queue_cpu_ms = Ms(main_now.queue_cpu - main_before.queue_cpu);
   f.main_sync_ms = Ms(main_now.sync - main_before.sync);
   f.main_vblank_ms = Ms(main_now.vblank - main_before.vblank);
   return f;
@@ -248,7 +254,6 @@ inline std::string CsvRow(const Frame& f, double epoch, double t, const Timed& t
   using detail::Count;
   using detail::Num;
   const bool split = f.SplitKnown() && timed.gpu;
-  const bool mw = timed.main_waits;
   char row[640];
   std::snprintf(
       row, sizeof(row),
@@ -259,9 +264,8 @@ inline std::string CsvRow(const Frame& f, double epoch, double t, const Timed& t
       f.main_frame_ms, Num(timed.sleeps_cpu, f.main_frame_cpu_ms).c_str(), f.hud_ms,
       Num(split, f.Off()).c_str(), f.gpu_waits, Count(timed.draws, f.draws).c_str(), f.lists,
       f.main_frames, f.main_ms, Num(f.cpu_known, f.main_cpu_ms).c_str(),
-      Num(f.cpu_known && mw, f.MainBusy()).c_str(), Num(mw, f.main_queue_ms).c_str(),
-      f.main_sync_ms, Num(mw, f.main_vblank_ms).c_str(),
-      Num(f.cpu_known && mw, f.MainOff()).c_str());
+      Num(f.cpu_known, f.MainBusy()).c_str(), Num(true, f.main_queue_ms).c_str(), f.main_sync_ms,
+      Num(true, f.main_vblank_ms).c_str(), Num(f.cpu_known, f.MainOff()).c_str());
   return row;
 }
 
@@ -295,6 +299,7 @@ class Minute {
     sum_.main_ms += f.main_ms;
     sum_.main_cpu_ms += f.main_cpu_ms;
     sum_.main_queue_ms += f.main_queue_ms;
+    sum_.main_queue_cpu_ms += f.main_queue_cpu_ms;
     sum_.main_sync_ms += f.main_sync_ms;
     sum_.main_vblank_ms += f.main_vblank_ms;
     return now_seconds - window_start_ >= kIntervalSeconds;
@@ -351,30 +356,20 @@ class Minute {
     char main[384] = "main loop: no frames";
     if (s.main_frames) {
       const double m = double(s.main_frames);
-      if (cpu && timed.main_waits) {
+      if (cpu) {
         std::snprintf(main, sizeof(main),
                       "main loop %.1f frames a second, a frame: %.1f ms = %.1f busy + %.1f yielding "
                       "for room in the render thread's queue + %.1f render sync + %.1f waiting for "
                       "the vblank + %.1f off the CPU in no timed wait (CPU %.1f ms)",
                       m / seconds, s.main_ms / m, s.MainBusy() / m, s.main_queue_ms / m,
                       s.main_sync_ms / m, s.main_vblank_ms / m, s.MainOff() / m, s.main_cpu_ms / m);
-      } else if (cpu) {  // the disc build: no queue or vblank hook
-        std::snprintf(main, sizeof(main),
-                      "main loop %.1f frames a second, a frame: %.1f ms = %.1f CPU + %.1f render "
-                      "sync + %.1f off the CPU in no timed wait (its vblank wait is in it)",
-                      m / seconds, s.main_ms / m, s.main_cpu_ms / m, s.main_sync_ms / m,
-                      s.main_ms / m - s.main_cpu_ms / m - s.main_sync_ms / m);
-      } else if (timed.main_waits) {
+      } else {
         std::snprintf(main, sizeof(main),
                       "main loop %.1f frames a second, a frame: %.1f ms, of it %.1f yielding for "
                       "room in the render thread's queue, %.1f render sync and %.1f waiting for the "
                       "vblank",
                       m / seconds, s.main_ms / m, s.main_queue_ms / m, s.main_sync_ms / m,
                       s.main_vblank_ms / m);
-      } else {
-        std::snprintf(main, sizeof(main),
-                      "main loop %.1f frames a second, a frame: %.1f ms, of it %.1f render sync",
-                      m / seconds, s.main_ms / m, s.main_sync_ms / m);
       }
     }
     char text[1024];

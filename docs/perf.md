@@ -197,14 +197,14 @@ not time is left out or named, never printed as 0 (below).
 | Field | What it is | Where it is timed |
 | --- | --- | --- |
 | `busy` | The render thread's CPU time outside its waits: CPU minus the GPU waits' part before they block and the CPU time of the sleeps for a main frame (see below). It includes the render loop's passes that found nothing to draw (the render thread's jobs, the gamma ramp, their spin and yields before they sleep) | |
-| `waiting for the GPU` | Wall time in the D3D library's waits for the GPU to pass a point of its ring, from the wait's start to its last poll's return. The GPU's progress is what the command processor (the decoder and the recorder) has written, so this is the render thread waiting for the GPU emulation, not for the graphics card itself. Most of it is the fence loop (the waits for the previous frames' swaps); at a frame cap the cap can be spent here, since the swaps end on a guest vblank | `gpu_wait.cpp` (`sub_829F03B0`, `sub_829F04A8`) in the block and sleep modes; with `FORZA_GPU_WAIT=spin` (the game's own loop, a test mode) the line says `the GPU waits not timed` and that time is in busy |
+| `waiting for the GPU` | Wall time in the D3D library's waits for the GPU to pass a point of its ring, from the wait's start to its last poll's return. The GPU's progress is what the command processor (the decoder and the recorder) has written, so this is the render thread waiting for the GPU emulation, not for the graphics card itself. Most of it is the fence loop (the waits for the previous frames' swaps); at a frame cap the cap can be spent here, since the swaps end on a guest vblank | `gpu_wait.cpp` (`sub_829F03B0`, `sub_829F04A8`) in the block and sleep modes; with `FORZA_GPU_WAIT=spin` (the game's own loop, a test mode) the line says `the GPU waits not timed` and prints neither busy nor off (the CSV's `busy_ms` and `off_ms` are empty) |
 | `for a main frame` | Wall time asleep in the render loop's passes that had no main frame (and no job or message) to take: `render_idle.cpp`'s sleep loops (50 us steps, at most 1 ms a loop, until a main frame or a job comes). This is the render thread waiting for the main loop | `render_idle.cpp`, two thread CPU time reads on one loop in 16 |
 | `for the HUD worker` | Waits for the HUD command buffer worker: a slot, or the event the worker sets once per main frame at the pass's end | `ffcb_wake.cpp`, through `frame_time.cpp`'s `render_hold` |
 | `off the CPU in no timed wait` | The frame minus the CPU time minus the blocked parts of the waits above: waiting for a free CPU, the game's other kernel waits and locks, page faults. This is the meter's unaccounted time | |
 | `CPU` | The render thread's CPU time (Linux `CLOCK_THREAD_CPUTIME_ID`; Windows the thread's cycles at the time stamp counter's rate, checked once against `GetThreadTimes` after the first minute: `Render thread minute: CPU time from thread cycles is N% of GetThreadTimes'`; without an invariant time stamp counter `GetThreadTimes` itself, right only over many frames, and then the sleeps' CPU is not measured and counts as busy, which the line says) | once a frame, at VdSwap |
 | `draw calls`, `command lists` | The render thread's DrawVertices and DrawIndexedVertices calls, and its RunCommandBuffer calls (the game's prerecorded lists, car clones and the HUD ring's replays). Not the command processor's draws: a list holds many. The disc build counts no draw calls (its line leaves them out) | `native_device.cpp` flush points, `cockpit_gauges.cpp` |
 | `GPU waits` | How many of those waits polled at least once | |
-| main loop | Its frames are its calls of the frame time function (`sub_8247C168` from the main loop). `busy` is its CPU time less its queue wait. `yielding for room in the render thread's queue`: wall time in the yield loop of the queue append (TU4 `sub_82424B80`, disc `sub_823F4B30`; up to 1,000 yields while the queue is over its limit; the main loop's FORZA_STALL chains of #167 sat there), taken to be on the CPU up to the main loop's CPU time (a yield returns at once while a core is free; one that gave the core away makes `busy` lower and `off` higher by that time): a main loop held up by the render thread spins here, and this keeps it apart from its own work. `render sync`: its blocked waits for the render thread in `frame_time.cpp` (render sync away from 30 fps, the wait for a render pass held for seconds, #725). `waiting for the vblank`: its wait for the event the vblank callback's counter sets (the frame function's wait without a timeout: TU4 `sub_824957B0` from `sub_8241D948`, disc `sub_82465EB8` from `sub_823ED888`), so at a frame cap most of its frame. `off`: the rest (a wait for a free CPU among it: only `/proc`'s run-queue time, `--threads --main-tid`, tells how much) | `frame_time.cpp`, `render_meter.cpp` |
+| main loop | Its frames are its calls of the frame time function (`sub_8247C168` from the main loop). `busy` is its CPU time less the part of its queue wait counted on the CPU (in each main frame, the queue wait up to that frame's CPU time). `yielding for room in the render thread's queue`: wall time in the yield loop of the queue append (TU4 `sub_82424B80`, disc `sub_823F4B30`; up to 1,000 yields while the queue is over its limit; the main loop's FORZA_STALL chains of #167 sat there), taken to be on the CPU up to that main frame's CPU time (a yield returns at once while a core is free; one that gave the core away makes `busy` lower and `off` higher by that time): a main loop held up by the render thread spins here, and this keeps it apart from its own work. `render sync`: its blocked waits for the render thread in `frame_time.cpp` (render sync away from 30 fps, the wait for a render pass held for seconds, #725). `waiting for the vblank`: its wait for the event the vblank callback's counter sets (the frame function's wait without a timeout: TU4 `sub_824957B0` from `sub_8241D948`, disc `sub_82465EB8` from `sub_823ED888`), so at a frame cap most of its frame. `off`: the rest (a wait for a free CPU among it: only `/proc`'s run-queue time, `--threads --main-tid`, tells how much) | `frame_time.cpp`, `render_meter.cpp` |
 
 The parts add up: `busy + the three waits + off = frame` for the render thread and `busy + queue +
 render sync + vblank + off = frame` for the main loop, by the arithmetic. The waits are counted
@@ -256,45 +256,52 @@ of the two threads (from `tools/thread_stats.py sample`), and checks that the pa
 is not below 0, and the CPU agrees with `/proc`. What these checks can show: the parts add up by
 the arithmetic, so that only shows the CSV was written and read right; on Linux the thread clock
 and `/proc`'s run time are the same kernel counter, so their agreement shows the clock is read at
-the right points, not that a wait's part before blocking was on the CPU. An accounting error shows
-as `off` below 0, or as `off` far from `/proc`'s run-queue time.
+the right points, not that a wait's part before blocking was on the CPU. The one hard sign of an
+accounting error is the render thread's `off` below 0. `off` and `/proc`'s run-queue time compare
+only loosely, in no fixed order: other untimed waits add to `off`, while run-queue time inside a
+timed wait (and a GPU wait's unblocked time past its 200 us) belongs to that wait.
 
 Not run: Windows (the cycle clock and its check line; the game's changed files were cross-compiled
 for Windows, both game versions, not linked), Direct3D 12, macOS, weak integrated graphics (the #607
 logs are a Windows Radeon 740M).
 
-Measured (2026-12-29, Linux, Ryzen 7 7800X3D, RX 9060 XT on RADV, Title Update 4 unless said, the
+Measured (2026-12-28, Linux, Ryzen 7 7800X3D, RX 9060 XT on RADV, Title Update 4 unless said, the
 built-in benchmark's measured minute unless said; `/proc` from `tools/thread_stats.py`; ms a frame;
-main loop a main frame):
+main loop a main frame). The rows and notes marked (a) come from a build without the 200 us cap on
+a GPU wait's CPU part (the cap hardly moves the 8-core numbers); the others from this code:
 
 | Run | Frame | Busy | GPU waits | Main frame waits | HUD | Off | Render CPU: meter / `/proc` (run queue) | Main loop: busy, queue, render sync, vblank, off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 30 fps (the default), 8 cores, split | 33.34 | 3.21 | 0.00 | 30.03 | 0.01 | 0.08 | 4.036 / 4.038 (0.07) | 2.67, 0.00, 0.00, 30.61, 0.07 |
-| uncapped (`--frame_rate=240`), 8 cores, split | 5.92 | 3.22 | 1.28 | 1.35 | 0.00 | 0.06 | 3.530 / 3.530 (0.05) | 2.18, 0.00, 3.68, 0.00, 0.06 |
+| uncapped (`--frame_rate=240`), 8 cores, split (a) | 5.92 | 3.22 | 1.28 | 1.35 | 0.00 | 0.06 | 3.530 / 3.530 (0.05) | 2.18, 0.00, 3.68, 0.00, 0.06 |
 | 30 fps on 2 cores (`taskset -c 0-1`) beside two busy loops on them, `FORZA_GPU_WAIT=sleep` | 33.36 | 2.57 | 18.68 | 3.98 | 0.27 | 7.87 | 2.958 / 2.962 (19.13) | 2.85, 0.00, 0.00, 26.08, 4.41 |
 
 - At 30 fps the main loop waits 30.6 ms of its 33.3 for the vblank: its `off` is 0.07 ms. In another
-  run at the same settings the render thread's share of the cap fell in the GPU waits (30.3 ms)
+  run (a) at the same settings the render thread's share of the cap fell in the GPU waits (30.3 ms)
   instead of the main frame waits: the phase of the main loop's release against the swaps'.
-- The queue wait: free roam at 30 fps with `FORZA_TEST_SWAP_STALLS="90:700,105:1500,120:3000,140:600"`
+- The queue wait (a): free roam at 30 fps with `FORZA_TEST_SWAP_STALLS="90:700,105:1500,120:3000,140:600"`
   (the render thread held in its swap). In the frame that held 700 ms the main loop made 11 frames:
   766 ms = 58 busy + 403 yielding for room in the render thread's queue + 0 render sync + 303 waiting
-  for the vblank + 2 off. Counted as CPU, as the first version of this code did, those 403 ms would
-  have read as the main loop's own work. In the 1.5 s and 3 s holds the #725 held-pass wait follows
+  for the vblank + 2 off. Counted as CPU, as before the queue wait had its own field, those 403 ms
+  would have read as the main loop's own work. In the 1.5 s and 3 s holds the #725 held-pass wait follows
   (render sync 268 and 1,750 ms). The minute lines: 0.7 ms a main frame of queue wait.
 - 2 cores next to load: the render thread waited for a free core 19.1 ms a frame (`/proc`), most of
-  it inside its timed waits; `off` is 7.9. The first version took all of a GPU wait's unblocked time
-  to be on the CPU: there that was 5.6 ms a frame of the thread being off its core between polls,
+  it inside its timed waits; `off` is 7.9. Without the 200 us cap, all of a GPU wait's unblocked time was
+  taken to be on the CPU (a): there that was 5.6 ms a frame of the thread being off its core between polls,
   and busy came out at -2.9 ms. Now at most 200 us a wait (its spin and yields) is counted on the
   CPU and the rest as off the CPU in the wait: busy 2.6.
 - The disc build (no profile: the Title Update 4 save does not load there): boot, the menus and from
-  about 90 s a scene with 130-280 command lists a frame; the line names one render thread for the
-  whole run and no second thread called VdSwap (in no run of either build).
-- The CPU time agrees with `/proc` within 0.2% for both threads in every run; `off` is not below 0.
+  about 90 s a scene with 130-280 command lists a frame; the main loop's vblank wait was 31.7-33.0 ms
+  a main frame, so the disc build's vblank hook fires; its queue hook was checked against the code
+  only (it fires only under a stall). The line names one render thread for the whole run and no
+  second thread called VdSwap (in no run of either build).
+- The CPU time agrees with `/proc` within 0.2% for both threads in every run; the render thread's
+  `off` is not below 0 in any (the main loop's can read -0.0: its timed waits are wall clock and hold
+  a little of its own CPU time).
 
-Measured with the first version of this code (2026-12-28, Linux, Ryzen 7 7800X3D, RX 9060 XT on
-RADV, Title Update 4, the built-in benchmark's measured minute unless said; `/proc` from
-`tools/thread_stats.py`; that version had no queue or vblank fields, so the main loop's `off` here
+Measured before the queue and vblank fields and the 200 us cap were added (2026-12-28, Linux, Ryzen
+7 7800X3D, RX 9060 XT on RADV, Title Update 4, the built-in benchmark's measured minute unless said;
+`/proc` from `tools/thread_stats.py`; without the queue and vblank fields the main loop's `off` here
 holds its vblank wait):
 
 | Run | Frame | Busy | GPU waits | Main frame waits | HUD | Off | Render CPU: meter / `/proc` | Main loop a main frame: CPU, render sync, off |
@@ -317,16 +324,18 @@ holds its vblank wait):
 - Paused, the main loop's CPU falls from 2.6 to 0.7 ms a frame (the simulation stops); the render
   thread draws the world behind the menu as before.
 
-**Cost.** Fourteen uncapped benchmarks of that version, interleaved, each alone on the PC: seven
+**Cost.** Fourteen uncapped benchmarks of that build, interleaved, each alone on the PC: seven
 with the meter (three writing its CSV) and seven built from the same commit without it. On screen
 175.4 fps with it (sd 13.1, 158.1-192.9) and 179.8 without (sd 11.5, 164.6-200.1): the race's
 traffic sets a spread of over 10% (4,220 to 5,429 draws a frame). Against the draws, the frame time
 with the meter lies 0.04 ms above the line through the runs without it, whose own scatter around it
-is 0.05 ms: below what seven runs against seven resolve, at most about 0.04 ms a frame. The render
+is 0.05 ms: about 0.04 ms a frame, inside the scatter (seven runs against seven do not resolve it
+further). The render
 thread's CPU a frame: 0.04 ms above that line on average (scatter 0.09 ms; the first five meter runs
 +0.13, the last two -0.16); the main loop's CPU a frame is the same (2.15 ms). Estimated from its
 events, the meter's own work is about 10 us a frame at 30 fps (about 8 sampled sleep loops x 2 thread
-CPU time reads x 0.51 us, the read a frame on each thread, about 5,000 increments) and less
+CPU time reads x 0.51 us, the read a frame on each thread, and the counts of draw calls and command lists, about 750 + 800
+increments a frame) and less
 uncapped; a thread CPU time read is 0.51 us on this PC (`CLOCK_THREAD_CPUTIME_ID`), a steady clock
 read 18 ns. Besides: on Windows the first thread CPU time read calibrates the cycle clock against
 `QueryPerformanceCounter` once (a 2 ms spin, `thread_cpu.h`; before, only with the pass ledger on),

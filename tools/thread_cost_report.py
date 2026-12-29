@@ -28,9 +28,10 @@ loop's (within the CSV's rounding); off the CPU in no timed wait is not below 0 
 What the checks can show: the parts add up by the meter's arithmetic, so that check only shows the
 CSV was written and read right. On Linux the thread clock and /proc's run time are the same kernel
 counter, so their agreement shows the clock is read at the right points, not that a wait's part
-before blocking was on the CPU. What can catch an accounting error is `off` going below 0, and
-`off` against /proc's run-queue time (it should be about as large or larger: other untimed waits
-add to it, and run-queue time inside the timed waits leaves it).
+before blocking was on the CPU. The one hard sign of an accounting error is `off` going below 0. `off`
+and /proc's run-queue time compare only loosely, in no fixed order: other untimed waits add to
+`off`, while run-queue time inside a timed wait (and a GPU wait's unblocked time past its 200 us)
+belongs to that wait.
 """
 import argparse
 import csv
@@ -69,10 +70,17 @@ def pick(rows, t_from, t_to):
             (t_to is None or num(r["t"]) <= t_to)]
 
 
+SPLIT = ["ms", "busy_ms", "gpu_wait_ms", "main_frame_wait_ms", "hud_wait_ms", "off_ms"]
+
+
+def known(rows, k):
+    return [r for r in rows if r.get(k, "") != ""]
+
+
 def summarize(rows):
-    """A frame on average (render columns), a main frame on average (main columns)."""
-    n = len(rows) or 1
-    s = {k: sum(num(r[k]) for r in rows) for k in RENDER + MAIN}
+    """A frame on average (render columns: each over the rows where it is known), the render
+    thread's split over the rows where busy and off are known (so it adds up), and a main frame on
+    average (main columns: each over the main frames of the rows where it is known)."""
     out = {"frames": len(rows), "span_s": 0.0}
     if rows:
         out["span_s"] = num(rows[-1]["epoch"]) - num(rows[0]["epoch"]) + num(rows[0]["ms"]) / 1000
@@ -80,13 +88,19 @@ def summarize(rows):
         out["epoch_to"] = num(rows[-1]["epoch"])
     out["fps"] = len(rows) / out["span_s"] if out["span_s"] > 0 else 0.0
     for k in RENDER:
-        out[k] = s[k] / n
-    out["cpu_known"] = all(r["cpu_ms"] != "" for r in rows)
-    m = s["main_frames"]
+        kr = known(rows, k)
+        out[k] = sum(num(r[k]) for r in kr) / len(kr) if kr else 0.0
+    out["cpu_known"] = bool(rows) and all(r["cpu_ms"] != "" for r in rows)
+    split = [r for r in rows if r["busy_ms"] != "" and r["off_ms"] != ""]
+    out["split_frames"] = len(split)
+    out["split"] = {k: (sum(num(r[k]) for r in split) / len(split) if split else 0.0) for k in SPLIT}
+    m = sum(num(r["main_frames"]) for r in rows)
     out["main_frames_per_s"] = m / out["span_s"] if out["span_s"] > 0 else 0.0
     for k in MAIN[1:]:
-        out[k + "_per_main_frame"] = s[k] / m if m else 0.0
-    out["main_frames_per_frame"] = m / n
+        kr = known(rows, k)
+        mk = sum(num(r["main_frames"]) for r in kr)
+        out[k + "_per_main_frame"] = sum(num(r[k]) for r in kr) / mk if mk else 0.0
+    out["main_frames_per_frame"] = m / len(rows) if rows else 0.0
     return out
 
 
@@ -137,8 +151,9 @@ def checks(rows, summary, proc, frames_in_proc):
                 bad += 1
     if bad:
         failures.append("parts add up: %d of %d rows off by more than %.3f ms" % (bad, len(rows), ADD_UP))
-    if summary["cpu_known"] and summary["off_ms"] < OFF_FLOOR:
-        failures.append("off the CPU in no timed wait below 0: %.3f ms a frame" % summary["off_ms"])
+    if summary["split_frames"] and summary["split"]["off_ms"] < OFF_FLOOR:
+        failures.append("off the CPU in no timed wait below 0: %.3f ms a frame" %
+                        summary["split"]["off_ms"])
     for name, meter in (("render", None), ("main", None)):
         p = proc.get(name)
         if not p or not frames_in_proc:
@@ -172,12 +187,18 @@ def main(argv=None):
     s = summarize(rows)
     print("%d frames in %.1f s: %.2f fps" % (s["frames"], s["span_s"], s["fps"]))
     print("render thread, ms a frame:")
-    print("  frame %.3f = busy %.3f + GPU %.3f + main frame %.3f + HUD worker %.3f + off %.3f" %
-          (s["ms"], s["busy_ms"], s["gpu_wait_ms"], s["main_frame_wait_ms"], s["hud_wait_ms"],
-           s["off_ms"]))
-    print("  CPU %.3f (busy %.1f%% of the frame, CPU %.1f%%); unaccounted (off) %.1f%%" %
-          (s["cpu_ms"], 100 * s["busy_ms"] / s["ms"], 100 * s["cpu_ms"] / s["ms"],
-           100 * s["off_ms"] / s["ms"]))
+    p = s["split"]
+    if s["split_frames"]:
+        print("  frame %.3f = busy %.3f + GPU %.3f + main frame %.3f + HUD worker %.3f + off %.3f%s" %
+              (p["ms"], p["busy_ms"], p["gpu_wait_ms"], p["main_frame_wait_ms"], p["hud_wait_ms"],
+               p["off_ms"], "" if s["split_frames"] == s["frames"] else
+               " (the %d of %d frames where busy and off are known)" % (s["split_frames"], s["frames"])))
+        print("  CPU %.3f (busy %.1f%% of the frame, CPU %.1f%%); unaccounted (off) %.1f%%" %
+              (s["cpu_ms"], 100 * p["busy_ms"] / p["ms"], 100 * s["cpu_ms"] / s["ms"],
+               100 * p["off_ms"] / p["ms"]))
+    else:
+        print("  frame %.3f, of it GPU %.3f + main frame %.3f + HUD worker %.3f; busy and off not "
+              "known" % (s["ms"], s["gpu_wait_ms"], s["main_frame_wait_ms"], s["hud_wait_ms"]))
     print("  GPU waits: %.3f (blocked %.3f, fence loop %.3f), %.2f waits; main frame waits %.3f "
           "(%.3f of it on the CPU)" % (s["gpu_wait_ms"], s["gpu_wait_blocked_ms"],
                                        s["gpu_fence_wait_ms"], s["gpu_waits"],

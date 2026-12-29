@@ -106,13 +106,14 @@ constinit thread_local Clock t_clock;
 // The main loop (written by its thread, read by the render thread).
 struct MainShared {
   std::atomic<uint64_t> frames{0};
-  std::atomic<int64_t> wall{0}, cpu{0}, queue{0}, sync{0}, vblank{0};
+  std::atomic<int64_t> wall{0}, cpu{0}, queue{0}, queue_cpu{0}, sync{0}, vblank{0};
   MainTotals Read() const {
     MainTotals t;
     t.frames = frames.load(std::memory_order_relaxed);
     t.wall = wall.load(std::memory_order_relaxed);
     t.cpu = cpu.load(std::memory_order_relaxed);
     t.queue = queue.load(std::memory_order_relaxed);
+    t.queue_cpu = queue_cpu.load(std::memory_order_relaxed);
     t.sync = sync.load(std::memory_order_relaxed);
     t.vblank = vblank.load(std::memory_order_relaxed);
     return t;
@@ -196,9 +197,11 @@ void OnMainFrame() {
   if (!m.started) REXLOG_INFO("Render thread minute: the main loop is OS thread {}", OsThreadId());
   if (m.started) {
     g_main.wall.fetch_add(now - m.last_now, std::memory_order_relaxed);
-    if (known && m.last_cpu != 0 && cpu >= m.last_cpu)
-      g_main.cpu.fetch_add(int64_t(cpu - m.last_cpu), std::memory_order_relaxed);
+    const bool counted = known && m.last_cpu != 0 && cpu >= m.last_cpu;
+    const int64_t frame_cpu = counted ? int64_t(cpu - m.last_cpu) : 0;
+    if (counted) g_main.cpu.fetch_add(frame_cpu, std::memory_order_relaxed);
     g_main.queue.fetch_add(t_main_queue, std::memory_order_relaxed);
+    g_main.queue_cpu.fetch_add(QueueOnCpu(t_main_queue, frame_cpu), std::memory_order_relaxed);
     g_main.sync.fetch_add(t_main_sync, std::memory_order_relaxed);
     g_main.vblank.fetch_add(t_main_vblank, std::memory_order_relaxed);
     g_main.frames.fetch_add(1, std::memory_order_relaxed);
