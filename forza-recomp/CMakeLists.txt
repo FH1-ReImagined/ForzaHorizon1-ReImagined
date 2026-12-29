@@ -197,6 +197,7 @@ set(FORZA_SOURCES
     src/hooks/online_photo.cpp
     src/hooks/photo_focus.cpp
     src/hooks/thumbnail_sync.cpp
+    src/hooks/paint_shop_two_tone.cpp
     src/hooks/world_challenge.cpp
     src/hooks/ambient_leaderboard.cpp
     src/hooks/teleport_velocity.cpp
