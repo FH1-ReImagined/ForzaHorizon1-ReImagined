@@ -1224,6 +1224,16 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     for row in list(missed):
         if row in RENDER and row not in held:
             missed[row] = now["wanted"].get(row)
+    # A waiting change of the setting Output stood for that the take-in put back to the Save's Output (a Save of the
+    # pair made after the change stores Output with it, and a Save made after a change is newer, rule 6): it is not
+    # written, and the status line says the Save replaced it.
+    superseded = None
+    if "output" in missed and "output" in waited and "output" not in held and "output" in managed:
+        key = _output_key(before_take["launcher"], _dlss_ok(cfg), before_take["wanted"].get("output"))
+        if key in taken and taken[key] != before_take["launcher"].get(key) and \
+                now["wanted"].get("output") == managed["output"]:
+            superseded = (key, before_take["launcher"].get(key), taken[key])
+            missed.pop("output")
     held_now = {k: v for k, v in {**{k: v for k, v in was_held.items() if k not in news and k not in settled},
                                   **held}.items() if k in file_rows_now}
     # What the take-in changed in the launcher's own rows goes into the file as the launcher holds it (the pair's
@@ -1298,6 +1308,13 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
             safe_log("FSR 1 settings kept for ReGPU.")
         if applied:
             safe_log("Applied the graphics settings saved in the game's pause menu.")
+    if superseded:
+        key, mine, theirs = superseded
+        label = schema.BY_KEY[key].label if key in schema.BY_KEY else key
+        saved = ", ".join(dict.fromkeys(_row_label(row) for row in PAIR[1:] if row in news)) or "Output"
+        safe_log(f"Your launcher change of {label} ({_setting_label(key, mine)}) waited for the in-game graphics "
+                 f"settings, and the game saved {saved} after it, at {_setting_label(key, theirs)}: that Save is "
+                 f"newer, so {label} is {_setting_label(key, theirs)} again. Set it again to keep your change.")
     if over:
         names = ", ".join(dict.fromkeys(_row_label(row) for row in over))
         safe_log(f"Your launcher change of {names} waited for the in-game graphics settings while the game saved them; "
@@ -1335,6 +1352,15 @@ def _over_list(rows, written, before, word="over") -> str:
         return "not set" if value is None else _value_label(row, value)
     return ", ".join(f"{_row_label(row)} {shown(row, written.get(row))} {word} {shown(row, before.get(row))}"
                      for row in rows)
+
+
+def _setting_label(key, value) -> str:
+    """A launcher setting's value as its choices name it ("Default" for an empty Resolution preset)."""
+    setting = schema.BY_KEY.get(key)
+    for choice, label_ in (setting.choices if setting and setting.choices else ()):
+        if choice == value:
+            return label_
+    return str(value)
 
 
 def _row_label(row) -> str:

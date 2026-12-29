@@ -2443,6 +2443,53 @@ class RoundNineTests(RecordBase):
                 self.assertEqual(self.cfg.d["graphics_rows"]["held"], {})
                 self.assertEqual(self.rows()["output"], "1080p")
 
+    def test_a_waiting_preset_replaced_by_a_later_save_of_anti_aliasing_is_said(self):
+        # File: Output 1080p, Upscaling Off, Game MSAA, preset 1080p. Preset 1440p waits (locked). The game, still at
+        # 1080p, saves SMAA (the pair with Output 1080p): that Save is newer, so the preset is 1080p again, and the
+        # status line says so.
+        self.cfg.settings.update(resolution="1080p", forza_antialiasing="smaa", present_effect="bilinear")
+        self.take_in()
+        self.cfg.save()
+        self.cfg.settings["forza_antialiasing"] = "game"
+        self.cfg.save()   # the file: 1080p, Off, Game MSAA
+        self.assertEqual((self.rows()["output"], self.rows()["anti_aliasing"]), ("1080p", "game"))
+        self.cfg.settings["resolution"] = "1440p"
+        with self.lock_writes():
+            self.cfg.save()
+        self.game_save(output="1080p", upscaler="off", anti_aliasing="smaa")
+        notes = []
+        ingame.import_pending(self.cfg, notes.append, self.fail)
+        self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["forza_antialiasing"]), ("1080p", "smaa"))
+        self.assertEqual(self.rows()["output"], "1080p")
+        self.assertFalse([n for n in notes if "is written now" in n], notes)
+        line = [n for n in notes if "that Save is newer" in n]
+        self.assertEqual(len(line), 1, notes)
+        self.assertIn("Resolution preset (1440p)", line[0])
+        self.assertIn("Anti-aliasing", line[0])
+        self.assertIn("Resolution preset is 1080p again", line[0])
+        self.assert_agree()
+
+    def test_a_waiting_fsr3_output_replaced_by_a_later_save_of_the_fsr3_mode_is_said(self):
+        self.cfg.settings.update(resolution="1080p", present_effect="fsr3", fsr3_mode="quality",
+                                 fsr3_output_resolution="1440p")
+        self.take_in()
+        self.cfg.save()
+        self.assertEqual(self.rows()["output"], "1440p")
+        self.cfg.settings["fsr3_output_resolution"] = "4k"
+        with self.lock_writes():
+            self.cfg.save()
+        self.game_save(output="1440p", upscaler="fsr3_performance", anti_aliasing="integrated")
+        notes = []
+        ingame.import_pending(self.cfg, notes.append, self.fail)
+        self.assertEqual((self.cfg.settings["fsr3_mode"], self.cfg.settings["fsr3_output_resolution"],
+                          self.cfg.settings["resolution"]), ("performance", "1440p", "1080p"))
+        self.assertFalse([n for n in notes if "is written now" in n], notes)
+        line = [n for n in notes if "that Save is newer" in n]
+        self.assertEqual(len(line), 1, notes)
+        self.assertIn("FSR 3 output resolution", line[0])
+        self.assertNotIn("Resolution preset", line[0])
+        self.assert_agree()
+
     def test_held_rows_lose_a_reason_their_group_no_longer_has(self):
         # A DLSS Save on an AMD card: all four rows held (needs an RTX card). Then an NVIDIA card without RTX: only
         # the pair is held; Output and MSAA scene resolution run and keep no old note.

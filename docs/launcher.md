@@ -1791,7 +1791,9 @@ fixed depth and checks the rules after each step):
    line by whichever page saved it, tried again at every look (the next change, Play, the game's exit also without
    a Save), and a write that succeeds clears the warning. A Save of other rows of the render group does not undo a
    waiting change of one of them: it goes in with the Save's rows, as the launcher holds it after taking them in. It is newer than what the file held for its rows when it
-   was made; a Save made after it is newer. A Save that lands while the launcher writes counts as newer, unless the
+   was made; a Save made after it is newer. A Save of the pair made after a waiting change of the setting Output stands
+   for (the Resolution preset, FSR 3's output) stores its Output with it, so it replaces that change, and the status
+   line says which Save replaced it and with what. A Save that lands while the launcher writes counts as newer, unless the
    look before the change already found it there. A change made after a look that could not read the file is newer
    than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
    tell); a change that already waited before that look is decided as before it, and once the launcher reads the file
