@@ -232,6 +232,26 @@ void NotTimed() {
   CHECK(s.find("the GPU waits not timed (FORZA_GPU_WAIT=spin)") != std::string::npos);
   CHECK(s.find("busy +") == std::string::npos && s.find("waiting for the GPU") == std::string::npos);
   CHECK(s.find("GPU waits)") == std::string::npos);
+  // FORZA_RENDER_IDLE=spin: no main frame wait (the passes spin: that time is in busy, so busy and
+  // off stay as measured); the line names it instead of printing a measured-looking 0.
+  rm::Frame sp = f;
+  sp.main_frame_ms = sp.main_frame_cpu_ms = 0;  // nothing slept
+  rm::Timed idle_spin;
+  idle_spin.main_frame = false;
+  const std::string il = OneMinute(sp, idle_spin);
+  const std::string ir = il.substr(0, il.find("; main loop"));
+  CHECK(ir.find("for a main frame") == std::string::npos);
+  CHECK(ir.find("a frame: 33.0 ms = 17.5 busy + 1.0 waiting for the GPU + 0.2 for the HUD worker + "
+                "14.3 off the CPU in no timed wait; the main frame waits not timed "
+                "(FORZA_RENDER_IDLE=spin: spun, in busy)") != std::string::npos);
+  rm::Timed both = idle_spin;
+  both.gpu = false;
+  const std::string bl = OneMinute(sp, both);
+  CHECK(bl.find("33.0 ms, of it 0.2 for the HUD worker; the GPU waits not timed "
+                "(FORZA_GPU_WAIT=spin); the main frame waits not timed") != std::string::npos);
+  const std::string row = rm::CsvRow(sp, 1, 2, idle_spin);
+  CHECK(Count(row, ',') == Count(std::string(rm::kCsvHeader), ','));
+  CHECK(row.find(",0.000,0.000,,,0.200,") != std::string::npos);  // unknown, fence, then empties
   // A GPU wait that yielded past its 200 us phase: busy and off not known.
   rm::Frame y = f;
   y.gpu_unknown_ms = 0.4;

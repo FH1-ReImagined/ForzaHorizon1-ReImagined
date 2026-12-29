@@ -77,6 +77,11 @@ def known(rows, k):
     return [r for r in rows if r.get(k, "") != ""]
 
 
+def v(x, spec="%.3f"):
+    """A summary value as text: "not known" where no row had it."""
+    return "not known" if x is None else spec % x
+
+
 def summarize(rows):
     """A frame on average (render columns: each over the rows where it is known), the render
     thread's split over the rows where busy and off are known (so it adds up), and a main frame on
@@ -87,9 +92,9 @@ def summarize(rows):
         out["epoch_from"] = num(rows[0]["epoch"]) - num(rows[0]["ms"]) / 1000
         out["epoch_to"] = num(rows[-1]["epoch"])
     out["fps"] = len(rows) / out["span_s"] if out["span_s"] > 0 else 0.0
-    for k in RENDER:
+    for k in RENDER:  # None: not known in any row
         kr = known(rows, k)
-        out[k] = sum(num(r[k]) for r in kr) / len(kr) if kr else 0.0
+        out[k] = sum(num(r[k]) for r in kr) / len(kr) if kr else None
     out["cpu_known"] = bool(rows) and all(r["cpu_ms"] != "" for r in rows)
     split = [r for r in rows if r["busy_ms"] != "" and r["off_ms"] != ""]
     out["split_frames"] = len(split)
@@ -99,7 +104,7 @@ def summarize(rows):
     for k in MAIN[1:]:
         kr = known(rows, k)
         mk = sum(num(r["main_frames"]) for r in kr)
-        out[k + "_per_main_frame"] = sum(num(r[k]) for r in kr) / mk if mk else 0.0
+        out[k + "_per_main_frame"] = sum(num(r[k]) for r in kr) / mk if mk else None
     out["main_frames_per_frame"] = m / len(rows) if rows else 0.0
     return out
 
@@ -159,8 +164,12 @@ def checks(rows, summary, proc, frames_in_proc):
         if not p or not frames_in_proc:
             continue
         if name == "render":
+            if summary["cpu_ms"] is None:
+                continue
             meter = summary["cpu_ms"] * frames_in_proc
         else:
+            if summary["main_cpu_ms_per_main_frame"] is None:
+                continue
             meter = summary["main_cpu_ms_per_main_frame"] * summary["main_frames_per_frame"] * frames_in_proc
         if p["cpu_ms"] > 0 and abs(meter / p["cpu_ms"] - 1) > CPU_TOLERANCE:
             failures.append("%s thread CPU: meter %.1f ms against /proc %.1f ms (%.1f%%)" %
@@ -188,28 +197,32 @@ def main(argv=None):
     print("%d frames in %.1f s: %.2f fps" % (s["frames"], s["span_s"], s["fps"]))
     print("render thread, ms a frame:")
     p = s["split"]
+    mf = " + main frame %s" % v(p["main_frame_wait_ms"]) if s["main_frame_wait_ms"] is not None else ""
     if s["split_frames"]:
-        print("  frame %.3f = busy %.3f + GPU %.3f + main frame %.3f + HUD worker %.3f + off %.3f%s" %
-              (p["ms"], p["busy_ms"], p["gpu_wait_ms"], p["main_frame_wait_ms"], p["hud_wait_ms"],
-               p["off_ms"], "" if s["split_frames"] == s["frames"] else
+        print("  frame %.3f = busy %.3f + GPU %s%s + HUD worker %.3f + off %.3f%s" %
+              (p["ms"], p["busy_ms"], v(p["gpu_wait_ms"]), mf, p["hud_wait_ms"], p["off_ms"],
+               "" if s["split_frames"] == s["frames"] else
                " (the %d of %d frames where busy and off are known)" % (s["split_frames"], s["frames"])))
-        print("  CPU %.3f (busy %.1f%% of the frame, CPU %.1f%%); unaccounted (off) %.1f%%" %
-              (s["cpu_ms"], 100 * p["busy_ms"] / p["ms"], 100 * s["cpu_ms"] / s["ms"],
-               100 * p["off_ms"] / p["ms"]))
+        if s["cpu_ms"] is not None:
+            print("  CPU %.3f (busy %.1f%% of the frame, CPU %.1f%%); unaccounted (off) %.1f%%" %
+                  (s["cpu_ms"], 100 * p["busy_ms"] / p["ms"], 100 * s["cpu_ms"] / s["ms"],
+                   100 * p["off_ms"] / p["ms"]))
     else:
-        print("  frame %.3f, of it GPU %.3f + main frame %.3f + HUD worker %.3f; busy and off not "
-              "known" % (s["ms"], s["gpu_wait_ms"], s["main_frame_wait_ms"], s["hud_wait_ms"]))
-    print("  GPU waits: %.3f (blocked %.3f, fence loop %.3f), %.2f waits; main frame waits %.3f "
-          "(%.3f of it on the CPU)" % (s["gpu_wait_ms"], s["gpu_wait_blocked_ms"],
-                                       s["gpu_fence_wait_ms"], s["gpu_waits"],
-                                       s["main_frame_wait_ms"], s["main_frame_wait_cpu_ms"]))
-    print("  %.0f draw calls, %.0f command lists" % (s["draw_calls"], s["command_lists"]))
-    print("main loop: %.2f frames a second (%.3f a render frame); a main frame: %.3f ms = busy %.3f "
-          "+ queue %.3f + render sync %.3f + vblank %.3f + off %.3f (CPU %.3f)" %
-          (s["main_frames_per_s"], s["main_frames_per_frame"], s["main_ms_per_main_frame"],
-           s["main_busy_ms_per_main_frame"], s["main_queue_ms_per_main_frame"],
-           s["main_sync_ms_per_main_frame"], s["main_vblank_ms_per_main_frame"],
-           s["main_off_ms_per_main_frame"], s["main_cpu_ms_per_main_frame"]))
+        print("  frame %.3f, of it GPU %s%s + HUD worker %s; busy and off not known (CPU %s)" %
+              (s["ms"], v(s["gpu_wait_ms"]), (" + main frame %s" % v(s["main_frame_wait_ms"]))
+               if s["main_frame_wait_ms"] is not None else "", v(s["hud_wait_ms"]), v(s["cpu_ms"])))
+    print("  GPU waits: %s (blocked %s, fence loop %s), %s waits; main frame waits %s (%s of it on "
+          "the CPU)" % (v(s["gpu_wait_ms"]), v(s["gpu_wait_blocked_ms"]), v(s["gpu_fence_wait_ms"]),
+                        v(s["gpu_waits"], "%.2f"), v(s["main_frame_wait_ms"]),
+                        v(s["main_frame_wait_cpu_ms"])))
+    print("  draw calls %s, command lists %s" % (v(s["draw_calls"], "%.0f"),
+                                                v(s["command_lists"], "%.0f")))
+    print("main loop: %.2f frames a second (%.3f a render frame); a main frame: %s ms = busy %s "
+          "+ queue %s + render sync %s + vblank %s + off %s (CPU %s)" %
+          (s["main_frames_per_s"], s["main_frames_per_frame"], v(s["main_ms_per_main_frame"]),
+           v(s["main_busy_ms_per_main_frame"]), v(s["main_queue_ms_per_main_frame"]),
+           v(s["main_sync_ms_per_main_frame"]), v(s["main_vblank_ms_per_main_frame"]),
+           v(s["main_off_ms_per_main_frame"]), v(s["main_cpu_ms_per_main_frame"])))
     result = {"meter": s}
     if a.cost:
         c = cost_window(load(a.cost), s["epoch_from"], s["epoch_to"])

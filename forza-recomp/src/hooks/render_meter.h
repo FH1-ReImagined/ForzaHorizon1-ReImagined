@@ -32,6 +32,8 @@ inline constinit thread_local uint32_t t_lists = 0;
 void GpuBegin(int64_t now);
 void GpuPoll(int64_t end, int64_t blocked, bool fence, bool known);
 void GpuUntimed();
+// render_idle.cpp: FORZA_RENDER_IDLE=spin (the game's loop: no sleeps, the wait is in busy).
+void MainFrameUntimed();
 // render_idle.cpp: a render pass with no main frame to draw slept `ns` waiting for one. One sleep
 // loop in 16 has its CPU time read: SampleSleep() says whether this one is, and then CpuNs() before
 // and after it gives `cpu_ns`.

@@ -90,12 +90,14 @@ uint64_t OsThreadId() {
 }
 
 // What this build and these settings time (Timed in platform/render_meter.h).
-std::atomic<bool> g_gpu_untimed{false};  // FORZA_GPU_WAIT=spin
+std::atomic<bool> g_gpu_untimed{false};         // FORZA_GPU_WAIT=spin
+std::atomic<bool> g_main_frame_untimed{false};  // FORZA_RENDER_IDLE=spin
 Timed CurrentTimed() {
   Timed t;
   t.draws = kDrawsCounted;
   t.sleeps_cpu = CpuPrecise();
   t.gpu = !g_gpu_untimed.load(std::memory_order_relaxed);
+  t.main_frame = !g_main_frame_untimed.load(std::memory_order_relaxed);
   return t;
 }
 std::atomic<bool> g_other_swapper{false};
@@ -171,6 +173,7 @@ void GpuPoll(int64_t end, int64_t blocked, bool fence, bool known) {
   t_clock.GpuPoll(end, blocked, fence, known);
 }
 void GpuUntimed() { g_gpu_untimed.store(true, std::memory_order_relaxed); }
+void MainFrameUntimed() { g_main_frame_untimed.store(true, std::memory_order_relaxed); }
 uint64_t CpuNs() {
   bool known = false;
   return CpuNow(known);

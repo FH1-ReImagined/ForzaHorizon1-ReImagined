@@ -30,7 +30,7 @@
 // versions, which have none, a yield (SwitchToThread) in its place.
 // FORZA_RENDER_IDLE=spin keeps the game's loop; FORZA_RENDER_IDLE_LOG=1 logs every 10 s.
 // The time slept here also goes to the render thread meter (render_meter.h: waiting for a main
-// frame).
+// frame); with FORZA_RENDER_IDLE=spin there is none, and the meter's line says so.
 
 #include "render_meter.h"
 
@@ -209,7 +209,11 @@ void WaitForWork(PPCContext& ctx, uint8_t* base, Pass pass) {
     s.taken = taken;
     s.start = now;
   }
-  if (Spin()) return;
+  if (Spin()) {  // the game's loop: no sleep to time (render_meter.h MainFrameUntimed)
+    static const bool told = (forza::render_meter::MainFrameUntimed(), true);
+    (void)told;
+    return;
+  }
   const auto idle = now - s.start;
   if (idle < kSpin) return;
   if (idle < kYield) {

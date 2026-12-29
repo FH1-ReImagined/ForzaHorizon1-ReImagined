@@ -78,7 +78,7 @@ class Report(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("frame 33.333 = busy 17.000 + GPU 1.000 + main frame 10.000 + HUD worker "
                       "0.333 + off 5.000", out)
-        self.assertIn("1800 draw calls, 860 command lists", out)
+        self.assertIn("draw calls 1800, command lists 860", out)
         self.assertIn("main loop: 30.", out)
         self.assertIn("checks: all passed", out)
 
@@ -182,6 +182,26 @@ class Report(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("main thread CPU: meter", out)
         self.assertNotIn("render thread CPU: meter", out)
+
+    def test_one_row_with_unknown_cells(self):
+        # One 33.3 ms frame with busy, off and the draw calls not known (the disc build, a GPU
+        # wait that yielded): they are printed as not known, never as 0.
+        path = self.csv([row(1 / 30, busy_ms="", off_ms="", draw_calls="")])
+        code, out = run([path, "--check"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("frame 33.333, of it GPU 1.000 + main frame 10.000 + HUD worker 0.333; busy "
+                      "and off not known (CPU 18.000)", out)
+        self.assertIn("draw calls not known, command lists 860", out)
+        self.assertNotIn("0 draw calls", out)
+        self.assertNotIn("busy 0.000", out)
+
+    def test_render_idle_spin_leaves_out_the_main_frame_wait(self):
+        path = self.csv([row(i / 30, main_frame_wait_ms="", main_frame_wait_cpu_ms="",
+                             busy_ms="27.000") for i in range(1, 31)])
+        code, out = run([path, "--check"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("frame 33.333 = busy 27.000 + GPU 1.000 + HUD worker 0.333 + off 5.000", out)
+        self.assertIn("main frame waits not known", out)
 
     def test_unknown_cpu(self):
         path = self.csv([row(i / 30, cpu_ms="", busy_ms="", off_ms="", main_busy_ms="",

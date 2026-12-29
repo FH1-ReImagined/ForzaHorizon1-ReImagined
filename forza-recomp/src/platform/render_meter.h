@@ -170,6 +170,8 @@ struct Timed {
   bool draws = true;        // D3D draw calls are counted (Title Update 4)
   bool sleeps_cpu = true;   // the sleeps' CPU time is read (a precise thread clock)
   bool gpu = true;          // the GPU waits are timed (not FORZA_GPU_WAIT=spin)
+  bool main_frame = true;   // the render loop sleeps for a main frame (not FORZA_RENDER_IDLE=spin,
+                            // where it spins in its passes: that time is in busy)
 };
 
 // One render thread frame (ms), with the main loop's frames that ended in it.
@@ -257,11 +259,12 @@ inline std::string CsvRow(const Frame& f, double epoch, double t, const Timed& t
   char row[640];
   std::snprintf(
       row, sizeof(row),
-      "%.4f,%.4f,%.3f,%s,%s,%s,%s,%s,%s,%.3f,%s,%.3f,%s,%u,%s,%u,%u,%.3f,%s,%s,%s,%.3f,%s,%s\n",
+      "%.4f,%.4f,%.3f,%s,%s,%s,%s,%s,%s,%s,%s,%.3f,%s,%u,%s,%u,%u,%.3f,%s,%s,%s,%.3f,%s,%s\n",
       epoch, t, f.ms, Num(f.cpu_known, f.cpu_ms).c_str(), Num(split, f.Busy()).c_str(),
       Num(timed.gpu, f.gpu_ms).c_str(), Num(timed.gpu, f.gpu_blocked_ms).c_str(),
       Num(timed.gpu, f.gpu_unknown_ms).c_str(), Num(timed.gpu, f.gpu_fence_ms).c_str(),
-      f.main_frame_ms, Num(timed.sleeps_cpu, f.main_frame_cpu_ms).c_str(), f.hud_ms,
+      Num(timed.main_frame, f.main_frame_ms).c_str(),
+      Num(timed.sleeps_cpu && timed.main_frame, f.main_frame_cpu_ms).c_str(), f.hud_ms,
       Num(split, f.Off()).c_str(), f.gpu_waits, Count(timed.draws, f.draws).c_str(), f.lists,
       f.main_frames, f.main_ms, Num(f.cpu_known, f.main_cpu_ms).c_str(),
       Num(f.cpu_known, f.MainBusy()).c_str(), Num(true, f.main_queue_ms).c_str(), f.main_sync_ms,
@@ -334,23 +337,31 @@ class Minute {
     if (timed.gpu)
       std::snprintf(counts + used, sizeof(counts) - used, ", %.1f GPU waits",
                     double(s.gpu_waits) / n);
-    char render[512];
+    // FORZA_RENDER_IDLE=spin: the render loop spins in its passes instead of sleeping, so there is
+    // no main frame wait to show (that time is CPU, in busy) and the line says so.
+    char mf[48] = "";
+    if (timed.main_frame)
+      std::snprintf(mf, sizeof(mf), " + %.1f for a main frame", s.main_frame_ms / n);
+    const char* mf_note =
+        timed.main_frame ? "" : "; the main frame waits not timed (FORZA_RENDER_IDLE=spin: spun, in busy)";
+    char render[640];
     if (!timed.gpu) {  // FORZA_GPU_WAIT=spin: the game's own loop, untimed
       std::snprintf(render, sizeof(render),
-                    "%.1f ms, of it %.1f for a main frame + %.1f for the HUD worker; the GPU waits "
-                    "not timed (FORZA_GPU_WAIT=spin) (%s)",
-                    s.ms / n, s.main_frame_ms / n, s.hud_ms / n, counts);
+                    "%.1f ms, of it%s%s%.1f for the HUD worker; the GPU waits not timed "
+                    "(FORZA_GPU_WAIT=spin)%s (%s)",
+                    s.ms / n, mf + (timed.main_frame ? 2 : 0), timed.main_frame ? " + " : " ",
+                    s.hud_ms / n, mf_note, counts);
     } else if (cpu && s.gpu_unknown_ms <= 0) {
       std::snprintf(render, sizeof(render),
-                    "%.1f ms = %.1f busy + %.1f waiting for the GPU + %.1f for a main frame + %.1f "
-                    "for the HUD worker + %.1f off the CPU in no timed wait (%s)",
-                    s.ms / n, s.Busy() / n, s.gpu_ms / n, s.main_frame_ms / n, s.hud_ms / n,
-                    s.Off() / n, counts);
+                    "%.1f ms = %.1f busy + %.1f waiting for the GPU%s + %.1f for the HUD worker + "
+                    "%.1f off the CPU in no timed wait%s (%s)",
+                    s.ms / n, s.Busy() / n, s.gpu_ms / n, mf, s.hud_ms / n, s.Off() / n, mf_note,
+                    counts);
     } else {  // no CPU time, or GPU waits that yielded: the waits only
       std::snprintf(render, sizeof(render),
-                    "%.1f ms, of it %.1f waiting for the GPU + %.1f for a main frame + %.1f for "
-                    "the HUD worker; busy and off not known (%s)",
-                    s.ms / n, s.gpu_ms / n, s.main_frame_ms / n, s.hud_ms / n,
+                    "%.1f ms, of it %.1f waiting for the GPU%s + %.1f for the HUD worker; busy and "
+                    "off not known%s (%s)",
+                    s.ms / n, s.gpu_ms / n, mf, s.hud_ms / n, mf_note,
                     cpu ? (std::string(counts) + "; the GPU waits yielded").c_str() : counts);
     }
     char main[384] = "main loop: no frames";
