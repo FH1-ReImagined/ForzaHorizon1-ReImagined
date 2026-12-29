@@ -131,6 +131,61 @@ Leaderboard screens, Windows and Steam Deck are not scripted: a hand run in the 
 
 ## Status log
 
+- 2026-12-28: **The Paint Shop shows the second colour of a two-tone manufacturer paint as soon
+  as it is picked (#943).** Reproduced on Linux (TU4, Vulkan) with the test save's Corvette Grand
+  Sport at the Montano Plains outpost: in Paint Body's Manufacturer Colors every other colour
+  changed the body, but the fender stripes kept the colour of the paint the shop opened with,
+  also after OK and Save; outside the shop the car had the right stripes, and so had the Paint
+  Shop when opened again. The second colour is not a colour value: it is the colour's base
+  texture (`Combo_Colors.BaseTexture`: one per stripe colour on the Corvette, seen in game; the
+  MINI John Cooper Works Coupe's nodamage / nodamageBlackstripe / nodamageGreystripe, from the
+  data only) and, for the colours `StripeColors` lists (the Abarth 500's 1, 2, 5, 7, 11 and 12; it
+  also switches between nodamage and nodamage_noStripe), a stripe colour the car's update gives
+  the car when its livery changes (read from the code and the data, not seen in game). The paint
+  job asks for its base texture only while it is drawn: each of its steps 11 to 14 whose texture
+  flag is set sends a request (TU4 `sub_82D531B8`, through the car service's `sub_825BA358` with
+  the car and the colour), and `sub_82D5B3D0`, run by `sub_82D5D6C8` at the start of every draw,
+  can send the same request before the steps run; the Paint Shop's
+  colour list only writes the new colour (the livery's +164) and the body colour. The game's own
+  call for a new manufacturer colour (`sub_826FF9F8`: the colour, then `sub_82D5D8E0` to draw the
+  paint job again, then +2805 so that the car's update applies the livery again) is not used
+  there. `src/hooks/paint_shop_two_tone.cpp` does those two steps from the car's update
+  (`sub_8270A560`, after its own checks) when the Paint Shop's paint job (mode 3) is drawn and its
+  colour is not the one its draw sent the texture request with (a colour picked between the
+  request and step 14 counts as not drawn). Normal Colors are never touched; every manufacturer
+  colour picked, also a one-colour one, draws the paint job again once, and each such draw takes
+  at least one line of the paint job log's 500-line session budget (`livery_bake.cpp`), so a long
+  Paint Shop session can use that log up earlier. `livery_bake.cpp` hooks `sub_82D5B3D0` and
+  `sub_82D4E748` on this path and passes them through at the default settings. Checked (TU4,
+  Linux, the test save), on the final build: white/red, red/grey, black/grey, black/red and
+  red/silver in the shop; 8 stops after holding the d-pad through the list, all right; white/red
+  picked and saved, in free roam and in the shop again; a vinyl layer kept when the paint job is
+  drawn again. On an earlier build with a trace (the same logic plus logging): 12 more stops,
+  with 31 draws in which the colour changed between the request and step 14, each drawn again;
+  Normal Colors in a fresh session (the body changes, no paint job is drawn again); opening the
+  shop again after Save draws nothing extra; the car update and the colour list on one thread in
+  the kept log, the paint job's own steps on the same thread in the run notes. On the first
+  version: black/red picked and saved, the Aventador's manufacturer paints. Tests in
+  `tests/paint_shop_two_tone_test.cpp`. No CI job compiles the game's hook sources: the file was
+  compiled by the local TU4 Linux build and a one-file Windows cross-compile. Not checked: Windows
+  in game, NVIDIA, Direct3D 12, a weak integrated GPU (each manufacturer pick now costs one paint
+  job draw), imported FM4 cars in the Paint Shop, the MINI and the Abarth in game (not in the test
+  save), the Autoshow purchase colour screen (not reached), the disc build (unchanged: the hooks
+  are TU4 only). From the code only: each lookup step reads the colour byte again in its substate
+  2 for the StripeColors stripe colour (`sub_82D5BC70`, the car service's slot 12, `sub_825B9FA8`),
+  so on a StripeColors car (the Abarth) picking A, B and A again within one lookup step could
+  leave B's stripe colour until the next pick. Answering No at "Would you like to save?" after
+  picking colours puts the body back but not the manufacturer colour index (stock game; a later
+  Save stores the last picked index). Saved data is the same as stock: from white/red, hovering red/silver, No, then a vinyl
+  added and saved, the .liv was byte for byte the same on both builds (index 2) and the car outside
+  the shop the same (white with silver stripes). The view after No is not: stock shows the old
+  stripes, this change the last picked colour's (what that later Save keeps). Showing the old
+  stripes needs a signal for No, which was not found: the No answer calls none of the colour list's
+  setter (`sub_825AA7E0`), the materials (`sub_826FC8F8`, `sub_825BF360`), the save
+  (`sub_825B5FF8`, reached from `sub_825B8388` on Yes), the redraw calls or the car's re-apply
+  byte, and the livery's first 0x800 bytes change in the colour byte and in a pointer at +1404,
+  which changes when the colour list closes.
+
 - 2026-11-24: **Paint job detail 2x no longer crashes the game after the Race Central cutscene
   (#787, #779).** Reproduced with a copy of the paint job test save set to the Yellow wristband
   with 230 XP (the launcher's save editor values): fast travel to Race Central, X, the Green
