@@ -2350,7 +2350,7 @@ class RoundEightTests(RecordBase):
 
     def test_a_move_to_a_copy_whose_time_a_drive_rounded_says_nothing(self):
         # exFAT and FAT32 keep a file's time to 2 seconds: a copy there is still the file the launcher last saw, so
-        # writing a waiting change into it is no "while the game saved them".
+        # writing a waiting change into it is not said to go over a Save.
         self.game_save(frame_rate="60")
         self.take_in()
         self.cfg.settings["frame_rate"] = 90
@@ -2366,7 +2366,7 @@ class RoundEightTests(RecordBase):
         notes = []
         ingame.import_pending(self.cfg, notes.append, self.fail)
         self.assertEqual(self.cfg.settings["frame_rate"], 90)
-        self.assertFalse([n for n in notes if "while the game saved them" in n], notes)
+        self.assertFalse([n for n in notes if "is written now" in n], notes)   # (no Save to tell of)
         self.file = other / ingame.FILENAME
         self.assertEqual(self.rows()["frame_rate"], "90")
 
