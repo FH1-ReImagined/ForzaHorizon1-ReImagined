@@ -383,7 +383,7 @@ class Minute {
                       s.main_vblank_ms / m);
       }
     }
-    char text[1024];
+    char text[1280];  // the render and main parts (640 + 384) and the head
     std::snprintf(text, sizeof(text), "Render thread minute %u: %.1f fps; a frame: %s; %s",
                   ++lines_, double(frames_) / seconds, render, main);
     window_start_ = now_seconds;
