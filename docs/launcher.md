@@ -1791,9 +1791,13 @@ fixed depth and checks the rules after each step):
    line by whichever page saved it, tried again at every look (the next change, Play, the game's exit also without
    a Save), and a write that succeeds clears the warning. A Save of other rows of the render group does not undo a
    waiting change of one of them: it goes in with the Save's rows, as the launcher holds it after taking them in. It is newer than what the file held for its rows when it
-   was made; a Save made after it is newer. A Save of the pair made after a waiting change of the setting Output stands
-   for (the Resolution preset, FSR 3's output) stores its Output with it, so it replaces that change, and the status
-   line says which Save replaced it and with what. A Save that lands while the launcher writes counts as newer, unless the
+   was made; a Save made after it is newer. The look that finds a Save decides a waiting change by its own settings
+   (the ones the player changed since the launcher's rows last reached the file): one the take-in changed is replaced
+   by the Save (a Save of the pair stores Output with it, so a waiting Resolution preset or FSR 3 output goes too),
+   is not written, and the status line names those settings, the player's values and the values the Save set ("Your
+   launcher change of Resolution preset (1440p) did not reach the in-game graphics settings before the game saved
+   them, and the game's Save (Output, Anti-aliasing) set Resolution preset 1080p, which the launcher shows now. Set
+   it again to keep your change."); one still the player's is written, and said to be when the file had moved. A Save that lands while the launcher writes counts as newer, unless the
    look before the change already found it there. A change made after a look that could not read the file is newer
    than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
    tell); a change that already waited before that look is decided as before it, and once the launcher reads the file
@@ -1842,9 +1846,10 @@ Known windows, which the rules can't close without a lock both programs take:
 - A change waiting for the file, then two Saves in the game that change the same row away and back to the value the
   file had when the change was made: the file looks untouched there, so the launcher writes its waiting change and
   shows it. What is lost is the player's last in-game choice of that row (the Save back to the old value). The look
-  can tell that the file moved while the change waited, so it says so in the status line ("Your launcher change of
-  Frame rate waited ... while the game saved them; it is written now (Frame rate 90 over 60). If you changed Frame
-  rate in the game after that change, set it again there."), also when the save at Play writes it.
+  can tell that the file moved while the change waited, so it says so in the status line when it writes it, at that
+  look or a later one ("Your launcher change of Frame rate waited for the in-game graphics settings; it is written now
+  (Frame rate 90 over 60). The game saved them too: if you changed Frame rate in the game, set it again there."),
+  also when the save at Play writes it.
 - Two launcher windows on one data folder: launcher.json's merge takes the in-game record whole from the window that
   looked at the file last (the newer stamp), with its values of the rows the file holds; only a record of the data
   folder the merged launcher.json names can win. A change still waiting in the other window keeps its value, with
