@@ -196,11 +196,13 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # lock (a crash seen only with a test switch of an unmerged change).
 # and 1810 (ReIGlue #147): Windows: files whose full path is 260 characters or longer open: the Rally
 # pack in a deep data folder (#1283).
-# The pin is ReIGlue main at #147's merge commit (the three above since 79ee134).
+# and 1830 (ReIGlue #150, not merged: this pin is for a test build only): Direct3D 12: NVIDIA cards get
+# shaders without switch statements (#1235, #1256).
+# The pin is ReIGlue #150's head 5d92cc34 (over ReIGlue main 92490dda, #147's merge commit).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=92490dda483af85381dcd0c3c1683a7e6c04aec7  # ReIGlue main at #147's merge (over #94's merge 79ee134; over #127's merge: 5820a16 (0650, 1100, 1110, 1120, 1130, 1140, 1150, 1160, 0670, 1170, 1180, 1190, 1200, 0680) + 1230, 0681, 0690, 0691, 1201, 1210-1220, 1290, 1300, 1240, 1310, 1270, 1280, 1350, 1360, 1390, 1380, 1400, 1410, 1420, 1430, 1440, 1450, 1460, 1490, 1500, 1510, 1370, 1550, 1470, 1560, 1570, 1590) + 1600, 1610, 1660, 1690, 1700, 1740, 1750, 1780, 1790, 1260, 1630, 1820, 1810
+REIGLUE_COMMIT=5d92cc3469f4dc2b5e25963f0acec98e3061c094  # ReIGlue #150's head (1830) over ReIGlue main 92490dda (#147's merge) (test build)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
