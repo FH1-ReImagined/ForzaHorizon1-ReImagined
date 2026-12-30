@@ -1080,6 +1080,7 @@ class SetupPage(QWidget):
             take = getattr(self.window, "_import_ingame_graphics", None)
             if callable(take):
                 take()
+                self.window.settings.rebuild()   # the page also names the folder
             else:
                 from .. import ingame
                 ingame.import_pending(cfg)

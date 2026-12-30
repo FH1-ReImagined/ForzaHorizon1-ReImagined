@@ -37,7 +37,7 @@ def assert_file_agrees(test, cfg, path=None):
             test.assertEqual(rows[key], wanted[key], key)
 
 try:
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QLineEdit
 except ImportError:
     QApplication = None
 
@@ -1775,6 +1775,350 @@ class InGameWindowSyncTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cfg.path.read_text())["power"]["applied"],
                          {"frame_rate": 30, "resolution_scale": 1})   # it runs: the record stays
         win.close()
+
+
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
+class RowsShowTheirSettingTests(unittest.TestCase):
+    """What the Windows run of #1249 found: a row stores only what the player entered there (never the value it still
+    shows when it loses the focus: a rebuild, another window in front), and a window shows the settings another window
+    on the same data folder saved as soon as its own save or look takes them in."""
+
+    setUp = InGameWindowSyncTests.setUp
+    window = InGameWindowSyncTests.window
+    finish_game = InGameWindowSyncTests._finish_game
+
+    def rows(self):
+        return json.loads((self.root / ingame.FILENAME).read_text(encoding="utf-8"))["settings"]
+
+    def ingame_save(self, **values):
+        """The game's Save: its rows merged into the file as it is."""
+        path = self.root / ingame.FILENAME
+        rows = self.rows() if path.exists() else {}
+        path.write_text(json.dumps({"version": 1, "settings": {**rows, **values}}), encoding="utf-8")
+
+    def stored(self):
+        return json.loads(self.cfg.path.read_text(encoding="utf-8"))["settings"]
+
+    def shown_window(self, tab="Display", **settings):
+        """A window on the screen, active, at the Settings page's `tab`, as the player left it."""
+        cfg = Config(self.cfg.path)
+        cfg.settings.update(settings)
+        cfg.save()
+        win = self.window(Config(self.cfg.path))
+        win.show()
+        win.activateWindow()
+        win.show_page(2)   # Settings
+        win.settings.show_tab(tab)
+        self.app.processEvents()
+        return win
+
+    def focus(self, win, key):
+        control = win.settings.rows[key].control
+        win.activateWindow()
+        self.app.processEvents()
+        control.setFocus()
+        self.app.processEvents()
+        self.assertTrue(control.hasFocus(), "the test needs the keyboard focus in the row")
+        return control
+
+    def pick(self, win, key, value):
+        """The player picks `value` in the row's list and leaves the focus there; the page saves."""
+        control = self.focus(win, key)
+        index = control.findData(value)
+        self.assertGreaterEqual(index, 0)
+        control.setCurrentIndex(index)
+        win.settings.flush()
+        self.app.processEvents()
+        return control
+
+    def let_the_page_save(self, win):
+        """The page's save delay passes: a save, when something was stored on the page."""
+        if win.settings._save_timer.isActive():
+            win.settings.flush()
+        self.app.processEvents()
+
+    def leave_window(self):
+        """Another window (the game's) comes to the front: the launcher loses the focus."""
+        from PySide6.QtWidgets import QWidget
+        other = QWidget()
+        self.addCleanup(other.deleteLater)
+        other.show()
+        other.activateWindow()
+        self.app.processEvents()
+        self.assertTrue(other.isActiveWindow())
+
+    def test_a_save_is_kept_while_the_changed_row_has_the_focus(self):
+        # Check 35 on Windows: Frame rate 90 picked, the launcher stays the active window; the game saves 120, quits.
+        win = self.shown_window(frame_rate=60)
+        self.pick(win, "frame_rate", 90)
+        self.assertEqual(self.rows()["frame_rate"], "90")
+        self.ingame_save(frame_rate="120")
+        self.finish_game(win)
+        win.settings.flush()
+        self.app.processEvents()
+        self.assertEqual(win.cfg.settings["frame_rate"], 120)
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
+        self.assertEqual((self.rows()["frame_rate"], self.stored()["frame_rate"]), ("120", 120))
+        self.assertIn("Applied the graphics settings", win.footer.text())
+        self.pick(win, "frame_rate", 90)   # the same value once more is a new change: the row showed 120 since
+        self.assertEqual((self.rows()["frame_rate"], self.stored()["frame_rate"]), ("90", 90))
+
+    def test_a_rebuild_drops_what_is_only_half_typed(self):
+        # A rebuild is not the player finishing: a 7 typed on the way to 75 is not stored (as 20) over the new values.
+        from PySide6.QtTest import QTest
+        win = self.shown_window(frame_rate=60)
+        control = self.focus(win, "frame_rate")
+        control.lineEdit().selectAll()
+        QTest.keyClicks(control.lineEdit(), "7")
+        win.cfg.settings["frame_rate"] = 120
+        win.settings.rebuild()
+        self.app.processEvents()
+        self.assertEqual(win.cfg.settings["frame_rate"], 120)
+        self.assertEqual(win.settings.rows["frame_rate"].control.currentText(), "120 fps")
+
+    def test_the_line_and_the_row_agree_on_a_replaced_preset_that_has_the_focus(self):
+        # The same with Resolution preset, its change waiting for a read-only file (the line said 1080p "which the
+        # launcher shows now" while the row and the file held 1440p). Both orders of the Windows run: the launcher
+        # stays the active window, or the game's window comes to the front once the file is writable again.
+        for game_in_front in (False, True):
+            with self.subTest(game_in_front=game_in_front):
+                (self.root / ingame.FILENAME).unlink(missing_ok=True)
+                win = self.shown_window("Graphics", resolution="1080p", present_effect="bilinear",
+                                        forza_antialiasing="game", resolution_scale=1, frame_rate=60)
+                self.ingame_save(output="1080p", upscaler="off", anti_aliasing="game")
+                win._import_ingame_graphics()
+                with InGameWindowSyncTests.locked(self):
+                    self.pick(win, "resolution", "1440p")
+                self.assertIn("Could not update the in-game graphics settings", win.footer.text())
+                if game_in_front:
+                    self.leave_window()
+                    self.let_the_page_save(win)
+                self.ingame_save(output="1080p", upscaler="off", anti_aliasing="smaa")
+                self.finish_game(win)
+                win.settings.flush()
+                self.app.processEvents()
+                self.assertEqual((win.cfg.settings["resolution"], win.cfg.settings["forza_antialiasing"]),
+                                 ("1080p", "smaa"))
+                self.assertEqual(win.settings.rows["resolution"].control.currentData(), "1080p")
+                self.assertEqual((self.rows()["output"], self.rows()["anti_aliasing"]), ("1080p", "smaa"))
+                text = win.footer.text()
+                self.assertIn("Your launcher change of Resolution preset (1440p)", text)
+                self.assertIn("set Resolution preset 1080p", text)
+                win.close()
+
+    # every kind of editor the page makes (make_control): (kind, key, category, the value shown, the newer one)
+    EDITORS = (("fps", "frame_rate", "Display", 60, 120), ("combo", "resolution", "Graphics", "1080p", "1440p"),
+               ("choice", "world_car_detail", "Graphics", "console", "ultra"),
+               ("bool", "vsync", "Display", True, False), ("int", "window_width", "Display", 1280, 1920),
+               ("float", "present_cas_additional_sharpness", "Graphics", 0.0, 0.5),
+               ("str", "gamertag", "Profile", "Player", "Racer"))
+
+    def test_no_editor_stores_the_value_it_still_shows(self):
+        # The setting moved underneath (another window, a preset, a Save): whatever takes the focus away, a rebuild, the
+        # window behind another one, Enter in the row, must not store the old value the row still shows.
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        for kind, key, tab, old, newer in self.EDITORS:
+            self.assertEqual(schema.BY_KEY[key].kind, kind)
+            for how in ("rebuild", "window", "enter", "tab"):
+                with self.subTest(kind=kind, how=how):
+                    win = self.shown_window(tab, **{key: old})
+                    row = win.settings.rows[key]
+                    if not row.isVisible():   # (under More options)
+                        row.window().show()
+                        parent = row.parentWidget()
+                        while parent is not None:
+                            parent.setVisible(True)
+                            parent = parent.parentWidget()
+                        self.app.processEvents()
+                    if not row.control.isEnabled():
+                        row.control.setEnabled(True)
+                    control = self.focus(win, key)
+                    win.cfg.settings[key] = newer
+                    if how == "rebuild":
+                        win.settings.rebuild()
+                    elif how == "window":
+                        self.leave_window()
+                    elif how == "enter":
+                        if kind == "choice":
+                            continue   # (opens its list)
+                        QTest.keyClick(control, Qt.Key_Return)
+                    else:
+                        control.clearFocus()
+                    self.app.processEvents()
+                    self.assertEqual(win.cfg.settings[key], newer)
+                    win.settings.flush()
+                    self.assertEqual(self.stored()[key], newer)
+                    win.close()
+                    self.app.processEvents()
+
+    def test_a_reset_and_the_card_buttons_keep_their_values_with_a_row_focused(self):
+        # The same through main's own rebuilds: the player's last row still has the focus when a button's rebuild runs
+        # (the buttons reached without a click on them: a pad, an access key, macOS).
+        from PySide6.QtWidgets import QMessageBox
+        for name in ("reset", "recommended", "preset"):
+            with self.subTest(button=name):
+                win = self.shown_window(frame_rate=60)
+                self.pick(win, "frame_rate", 90)
+                if name == "reset":
+                    with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+                        win.reset_settings()
+                    wanted = win.cfg.settings["frame_rate"]
+                    self.assertNotEqual(wanted, 90)
+                elif name == "recommended":
+                    with patch.object(Config, "use_recommended", lambda cfg: cfg.settings.update(frame_rate=40) or
+                                      ["frame_rate"]):
+                        win.settings._use_recommended()
+                    wanted = 40
+                else:
+                    with patch.object(Config, "set_gpu_vendor", lambda cfg, _v, _a: cfg.settings.update(frame_rate=40)
+                                      or ["frame_rate"]):
+                        win.settings._gpu_chosen("amd", True)
+                    wanted = 40
+                win.settings.flush()
+                self.app.processEvents()
+                self.assertEqual(win.cfg.settings["frame_rate"], wanted)
+                self.assertEqual((self.stored()["frame_rate"], self.rows()["frame_rate"]), (wanted, str(wanted)))
+                win.close()
+
+    def test_a_typed_value_is_stored_when_the_row_loses_the_focus(self):
+        # What the player did enter still counts: typed, then the window behind another one, Tab, or Enter.
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        for how in ("window", "tab", "enter"):
+            for key, tab, typed, wanted in (("frame_rate", "Display", "75", 75), ("resolution", "Graphics", "1600x900",
+                                                                                "1600x900"),
+                                            ("gamertag", "Profile", "Racer", "Racer")):
+                with self.subTest(how=how, key=key):
+                    win = self.shown_window(tab, frame_rate=60, resolution="1080p", gamertag="Player")
+                    control = self.focus(win, key)
+                    line = control.lineEdit() if hasattr(control, "lineEdit") else control
+                    line.selectAll()
+                    QTest.keyClicks(line, typed)
+                    if how == "window":
+                        self.leave_window()
+                    elif how == "tab":
+                        control.clearFocus()
+                    else:
+                        QTest.keyClick(line, Qt.Key_Return)
+                    win.settings.flush()
+                    self.assertEqual(self.stored()[key], wanted)
+                    win.close()
+
+    def test_a_value_being_typed_survives_the_games_exit(self):
+        # The game's exit takes a Save of other rows in while the player types: the row is neither rebuilt nor stored
+        # half-typed, and the typed value is stored when the player is done.
+        from PySide6.QtTest import QTest
+        win = self.shown_window(frame_rate=60)
+        control = self.focus(win, "frame_rate")
+        control.lineEdit().selectAll()
+        QTest.keyClicks(control.lineEdit(), "7")
+        self.ingame_save(world_car_detail="ultra")
+        self.finish_game(win)
+        self.assertEqual((win.cfg.settings["frame_rate"], win.cfg.settings["world_car_detail"]), (60, "ultra"))
+        control = win.settings.rows["frame_rate"].control
+        self.assertTrue(control.hasFocus())
+        QTest.keyClicks(control.lineEdit(), "5")
+        control.clearFocus()
+        win.settings.flush()
+        self.assertEqual((self.stored()["frame_rate"], self.stored()["world_car_detail"]), (75, "ultra"))
+
+    def test_other_text_fields_store_only_what_was_typed(self):
+        # The page's fields that are no schema row (Extra command-line flags, the Xenia folder): another window's newer
+        # value, taken in by this window's save, is not undone when the field loses the focus or by Enter there.
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        win = self.shown_window("Advanced")
+        field = next(e for e in win.settings.category_scroll("Advanced").findChildren(QLineEdit)
+                     if e.placeholderText() == "--flag=value")
+        field.setFocus()
+        self.app.processEvents()
+        self.assertTrue(field.hasFocus())
+        win.cfg.advanced["extra_args"] = "--newer=1"
+        QTest.keyClick(field, Qt.Key_Return)
+        self.leave_window()
+        self.assertEqual(win.cfg.advanced["extra_args"], "--newer=1")
+        win.activateWindow()
+        field.setFocus()
+        self.app.processEvents()
+        field.selectAll()
+        QTest.keyClicks(field, "--mine=1")
+        field.clearFocus()
+        self.assertEqual(win.cfg.advanced["extra_args"], "--mine=1")
+        win.settings.show_tab("Profile")
+        win.settings.xform.setEnabled(True)
+        win.settings.xcontent.setFocus()
+        self.app.processEvents()
+        self.assertTrue(win.settings.xcontent.hasFocus())
+        win.cfg.profile["xenia_content"] = "/newer"
+        QTest.keyClick(win.settings.xcontent, Qt.Key_Return)
+        self.leave_window()
+        self.assertEqual(win.cfg.profile["xenia_content"], "/newer")
+
+    def test_two_windows_show_each_others_rows_and_the_save_after_play(self):
+        # Check 27 on Windows: windows A and B; A: Frame rate 75; B: Car detail Ultra; the game from A saves Shadow
+        # softness; Play in B runs all three, so B's rows show all three.
+        self.ingame_save(frame_rate="60", world_car_detail="high", world_shadow_filter="console")
+        a = self.shown_window(frame_rate=60, world_car_detail="high", world_shadow_filter="console")
+        b = self.window(Config(self.cfg.path))
+        b.show()
+        self.pick(a, "frame_rate", 75)
+        b.settings.show_tab("Graphics")
+        control = b.settings.rows["world_car_detail"].control
+        control.setCurrentIndex(control.findData("ultra"))
+        b.settings.flush()
+        self.app.processEvents()
+        InGameWindowSyncTests.play(self, a)
+        self.ingame_save(world_shadow_filter="soft")
+        self.finish_game(a)
+        InGameWindowSyncTests.play(self, b)
+        self.app.processEvents()
+        wanted = {"frame_rate": 75, "world_car_detail": "ultra", "world_shadow_filter": "soft"}
+        self.assertEqual(self.rows(), {k: str(v) for k, v in wanted.items()})
+        for name, win in (("A", a), ("B", b)):
+            with self.subTest(window=name):
+                self.assertEqual({k: win.cfg.settings[k] for k in wanted}, wanted)
+                self.assertEqual({k: win.settings.rows[k].control.currentData() if k != "frame_rate" else
+                                  int(win.settings.rows[k].control.currentText().split()[0]) for k in wanted}, wanted)
+
+    def test_a_row_only_the_launcher_has_shows_the_other_windows_value(self):
+        # The same for a setting no in-game row holds, taken from launcher.json by any save of this window (#1062), and
+        # for a save on a worker's thread: the rows are touched on the window's thread.
+        import threading
+        for worker in (False, True):
+            with self.subTest(worker=worker):
+                a = self.shown_window(window_width=1280, frame_rate=60)
+                b = self.window(Config(self.cfg.path))
+                a.settings.rows["window_width"].control.setValue(1600)
+                a.settings.flush()
+                threads = []
+                real = b.settings._show
+                with patch.object(b.settings, "_show", side_effect=lambda key: (
+                        threads.append(threading.current_thread()), real(key))):
+                    if worker:
+                        thread = threading.Thread(target=b.cfg.save)
+                        thread.start()
+                        thread.join()
+                    else:
+                        b.cfg.save()
+                    self.app.processEvents()
+                self.assertEqual(b.cfg.settings["window_width"], 1600)
+                self.assertEqual(b.settings.rows["window_width"].control.value(), 1600)
+                self.assertEqual(set(threads), {threading.main_thread()})
+                a.close()
+                b.close()
+
+    def test_an_in_game_note_goes_when_the_change_that_replaces_it_is_saved(self):
+        # A Save of DLSS this card can't run is held with its note; AMD FSR 3 picked instead goes into the file: the
+        # note goes with that save, not at the next change.
+        win = self.shown_window("Graphics", resolution="1440p", present_effect="bilinear", forza_antialiasing="game")
+        self.ingame_save(output="1440p", upscaler="quality", anti_aliasing="integrated")
+        win._import_ingame_graphics()
+        row = win.settings.rows["present_effect"]
+        self.assertIn("In game:", InGameWindowSyncTests.note(row))
+        self.pick(win, "present_effect", "fsr3")
+        self.assertTrue(self.rows()["upscaler"].startswith("fsr3_"))
+        self.assertNotIn("In game:", InGameWindowSyncTests.note(row))
 
 
 if __name__ == "__main__":

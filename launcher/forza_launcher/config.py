@@ -215,6 +215,9 @@ def _merge_graphics_record(base, mine, theirs, merged, folder=None):
             launcher[key] = ingame.PENDING
             if key in lost_base:
                 base[key] = json.loads(json.dumps(lost_base[key]))   # (what that change's settings differ from)
+        met = [k for k in lost.get("met_save") or [] if k in keys]
+        if met:   # (waited when a look met a Save: said when it goes in)
+            record["met_save"] = [*(k for k in record.get("met_save") or [] if k not in met), *met]
         unseen_now = dict(record.get("unseen") or {})
         for row in keep:
             if row in (lost.get("wanted") or {}):
@@ -495,7 +498,9 @@ class Config:
         that save took in from the file (a held pair the start runs now, a Save it found) through
         on_graphics_taken_in(keys, notes), where a window listens, with what the look at once said (notes: [text,
         error] for the status line). Both may be called from a worker's thread (the custom radio build saves there):
-        a window delivers them on its own thread. Off the window's thread a save makes no look at once."""
+        a window delivers them on its own thread. Off the window's thread a save makes no look at once. Settings taken
+        over from another launcher's newer launcher.json go to on_settings_merged(keys) the same way: the window shows
+        them in their rows."""
         from . import ingame
         # The rows changed here go into the in-game file first, so launcher.json saves the record of what it holds.
         try:
@@ -556,10 +561,15 @@ class Config:
         held = json.loads(json.dumps(merged))
         if self.root is not None:
             resolve_paths(held, self.root)
+        before = dict(self.settings)
         _update_in_place(self.d, held, _default())
+        changed = sorted(k for k, v in self.settings.items() if not _same(v, before.get(k, _MISSING)))
         # What this launcher holds now, taken from the file: a key of the defaults the file lacks, which
         # _update_in_place kept, is not this launcher's change either, so a later merge leaves the file without it.
         self._base = self._stored()
+        show = getattr(self, "on_settings_merged", None)
+        if changed and callable(show):
+            show(changed)
 
     # --- GPU (#52) ---
     @property

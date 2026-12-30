@@ -125,6 +125,8 @@ class MainWindow(QMainWindow):
     # settings a save took in from the in-game graphics file (#1092), and what its look said: shown once that save is
     # over, on this thread (a worker's save too: the custom radio build)
     _graphics_taken_in = Signal(list, list)
+    # settings another launcher window saved that a save took over from launcher.json (#1062): shown the same way
+    _settings_merged = Signal(list)
     # a change that could not reach that file: said at once on this thread, queued from a worker's
     _graphics_warning_said = Signal(str)
 
@@ -140,6 +142,8 @@ class MainWindow(QMainWindow):
         self._graphics_taken_in.connect(self._show_taken_in, Qt.QueuedConnection)
         cfg.on_graphics_taken_in = lambda keys, notes=(): self._graphics_taken_in.emit(
             list(keys), [[str(text), bool(error)] for text, error in notes])
+        self._settings_merged.connect(self._show_merged, Qt.QueuedConnection)
+        cfg.on_settings_merged = lambda keys: self._settings_merged.emit(list(keys))
         online_features.ask_at_first_window(cfg)
         if not cfg.gpu.get("vendor") and not cfg.gpu.get("checked"):
             cfg.detect_gpu()   # once: preselects the GPU's choice in Settings > Graphics (#52)
@@ -580,6 +584,12 @@ class MainWindow(QMainWindow):
             self.status(self._shown_graphics_warning, True)
         else:
             self.status(text, error)
+
+    def _show_merged(self, keys):
+        """A save found a newer launcher.json of another window and took its settings over: their rows show them, so no
+        row shows a value the next start does not run. No line: the window they were set in said what there was."""
+        self.settings.show_taken_in(keys)
+        self.play.refresh()
 
     def status(self, text, error=False):
         self.footer.setText(text)
@@ -1137,10 +1147,11 @@ class MainWindow(QMainWindow):
         refresh=False: the caller changes settings next and refreshes the page itself."""
         from .. import ingame
         problems, lines = [], []
+        before = dict(self.cfg.settings)
         applied = ingame.import_pending(self.cfg, log=lines.append, on_error=problems.append)
         if applied:
-            if refresh:
-                self.settings.rebuild()
+            if refresh:   # in place: the player may be typing in another row
+                self.settings.show_taken_in([k for k, v in self.cfg.settings.items() if k not in before or before[k] != v])
             self.write_toml()
         elif refresh:
             self.settings.refresh_in_game_lines()   # a Save held in the file: its rows' "In game:" notes
