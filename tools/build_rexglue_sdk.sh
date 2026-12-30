@@ -190,13 +190,13 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # #141, #144, #145): a Direct3D 12 shader test aid (off unless FORZA_TEST_DXBC_SWITCH is set), failure-path
 # and diagnostics fixes and the opt-in interlock path's 2x coverage: no change at default settings.
 # and 1260 (ReIGlue #94): macOS only, the Saving Content backdrop (no change elsewhere).
-# and 1580 + 1820 (ReIGlue #128 and #149, not merged: this pin is for a test build only): the shadow lease
-# on Vulkan, off by default, with the texture watch lock fix, and counters for its test runs.
-# The pin is ReIGlue's test branch test/128-with-watchfix a4ce2c4b (#128's head 4e74a4f + #149).
+# and 1820 (ReIGlue #149, on its main): the texture watch lock fix; and 1580 (ReIGlue #128, not merged:
+# this pin is for a test build only): the shadow lease on Vulkan, off by default.
+# The pin is ReIGlue #128's head afa001f8 (its branch shadow-lease-1580, with ReIGlue main 0f8e896 merged in).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=a4ce2c4b75940a4ccdfbb342406f50c396389f66  # ReIGlue test/128-with-watchfix: #128's head 4e74a4f + 1820 (#149) + test counters (test build)
+REIGLUE_COMMIT=afa001f84e4b4c3135dec406bd15a5fef47c9248  # ReIGlue #128's head (1580) over ReIGlue main 0f8e896 (#149's merge, 1820) (test build)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
