@@ -268,8 +268,18 @@ the same setting, the later save wins. A window that changed nothing does not wr
 that is missing or not valid JSON at that moment is written whole, as is the file of a launcher alone (the write
 itself is atomic as before). On Windows, a read or the rename that fails because the other launcher has the file
 open at that instant is tried again for up to 0.2 s; a file that stays unreadable is written whole, as before.
-There is no lock: two saves within the same few milliseconds can still lose one of them. The pages that show a
-setting are not redrawn when the window takes a newer value.
+There is no lock: two saves within the same few milliseconds can still lose one of them. The Settings page's rows show
+a setting the window takes over at once (`Config.on_settings_merged`, `SettingsPage.show_taken_in`), so no row shows a
+value the next start does not run; what is not a row of that page (the Setup page's folders, the Controls page's
+bindings, the Profile and Advanced fields that are no `forza.toml` key) is not redrawn until it is built again.
+
+**A row stores only what the player entered there.** An editable list or a text field says that its editing is over
+whenever it loses the keyboard focus, also when another window comes to the front or the page is rebuilt. The row
+compares the value with the one it last showed or stored (`SettingRow.shown`) and stores it only when it is another one,
+so a value taken in underneath (a Save in the game, another window, a preset) is never undone by a row that still had
+the focus. A rebuild of the page silences the old editors first; the look after the game's exit changes the rows in
+place, so a value being typed in another row stays. Tests: `RowsShowTheirSettingTests` in
+`launcher/test_ingame_graphics.py`.
 
 **Windows: a data folder whose path has letters outside ASCII** (#1040). The build's code generator (`rexglue.exe`)
 and the game (`forza.exe`) keep paths in the process's ANSI code page. In a folder whose path has a character outside
@@ -1798,9 +1808,13 @@ fixed depth and checks the rules after each step):
    (the ones the player changed since the launcher's rows last reached the file): one the take-in changed is replaced
    by the Save (a Save of the pair stores Output with it, so a waiting Resolution preset or FSR 3 output goes too),
    is not written, and the status line names those settings, the player's values and the values the Save set ("Your
-   launcher change of Resolution preset (1440p) did not reach the in-game graphics settings before the game saved
-   them, and the game's Save (Output, Anti-aliasing) set Resolution preset 1080p, which the launcher shows now. Set
-   it again to keep your change."); one still the player's is written, and said to be when the file had moved. A Save that lands while the launcher writes counts as newer, unless the
+   launcher change of Resolution preset (1440p) is not in the in-game graphics settings: the game saved them too, and
+   that Save (Output, Anti-aliasing) set Resolution preset 1080p, which the launcher shows now. Set it again to keep
+   your change."); one still the player's is written, and said to be when the file had moved, by the look or the save
+   that writes it (only the settings that decide a written row are named: not FSR 3's output with Upscaling Off). A
+   change that had reached the file before the Save is not a waiting one: the Save is then simply the newer change, and
+   the line says only that it was applied. Leaving the row, for the game's window too, writes nothing by itself, so a
+   refused change waits until the next change, Play or the game's exit. A Save that lands while the launcher writes counts as newer, unless the
    look before the change already found it there. A change made after a look that could not read the file is newer
    than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
    tell); a change that already waited before that look is decided as before it, and once the launcher reads the file
@@ -1851,15 +1865,15 @@ Known windows, which the rules can't close without a lock both programs take:
   shows it. What is lost is the player's last in-game choice of that row (the Save back to the old value). The look
   can tell that the file moved while the change waited, so it says so in the status line when it writes it, at that
   look or a later one ("Your launcher change of Frame rate waited for the in-game graphics settings; it is written now
-  (Frame rate 90 over 60). The game saved them too: if you changed Frame rate in the game, set it again there."),
-  also when the save at Play writes it.
+  (Frame rate 90 over 60). The game saved its settings too: if you changed Frame rate there after that change, set it
+  again in the game."), also when the save at Play, or any other save of the launcher, writes it.
 - Two launcher windows on one data folder: launcher.json's merge takes the in-game record whole from the window that
   looked at the file last (the newer stamp), with its values of the rows the file holds; only a record of the data
   folder the merged launcher.json names can win. A change still waiting in the other window keeps its value, with
   its marks, and goes in at the next save, while the winning record still holds that row as the change found it
   and does not wait on that row itself; otherwise the winner's value stands (a Save of that row it took in since,
   or its own later change). A row both windows changed goes by the file's order: the window whose save finds the
-  other's write takes it in as a Save. A window shows the other's values when it next saves or looks.
+  other's write takes it in as a Save. A window's rows show the other's values when it next saves or looks, Play included.
 - Reset all settings to defaults while a Save the launcher has not looked at yet holds a value the game does not
   offer: the save's look at once holds that row, so Reset does not write it, and it stays in the file with its "In
   game:" note. The game's start ignores such a value and runs the launcher's.
