@@ -197,12 +197,12 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1810 (ReIGlue #147): Windows: files whose full path is 260 characters or longer open: the Rally
 # pack in a deep data folder (#1283).
 # and 1830 (ReIGlue #150, not merged: this pin is for a test build only): Direct3D 12: NVIDIA cards get
-# shaders without switch statements (#1235, #1256).
-# The pin is ReIGlue #150's head 5d92cc34 (over ReIGlue main 92490dda, #147's merge commit).
+# the control flow of guest shaders as if-chains (#1235, #1256).
+# The pin is ReIGlue #150's head f0a5c686 (over ReIGlue main 92490dda, #147's merge commit).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=5d92cc3469f4dc2b5e25963f0acec98e3061c094  # ReIGlue #150's head (1830) over ReIGlue main 92490dda (#147's merge) (test build)
+REIGLUE_COMMIT=f0a5c68698211dd3324f20b5beae5e06bace225d  # ReIGlue #150's head (1830) over ReIGlue main 92490dda (#147's merge) (test build)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
