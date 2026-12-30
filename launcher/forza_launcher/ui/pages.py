@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBo
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
-               fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
+from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder,
+               dlccheck, errors, fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
 from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
@@ -338,8 +338,10 @@ class PlayPage(QWidget):
             self.r_build.set(False if state != "partial" else None, detail + " Open Setup and press Build.")
         n = game.installed_dlc(cfg)
         self.fan_dlc.refresh()
-        self.r_dlc.set(None if self.fan_dlc.packages or not n else True,
+        partial = len(dlccheck.incomplete(cfg.data_home()))
+        self.r_dlc.set(None if self.fan_dlc.packages or partial or not n else True,
                        f"{n} DLC package(s) installed" +
+                       (f" · {partial} not complete: install again in Setup" if partial else "") +
                        (" · a fan-made pack that stops Single Player loading" if self.fan_dlc.packages else "")
                        if n else "None installed (optional): add them in Setup.")
         mode = cfg.online["mode"]
@@ -860,14 +862,17 @@ class SetupPage(QWidget):
         self.fan_dlc.refresh([p for p in odd if p.fan])
         home = cfg.data_home()
         wrong = fan_dlc.header_mismatches(home)
-        other = "\n\n".join(t for t in (fan_dlc.unknown_text([p for p in odd if not p.fan]),
+        partial = dlccheck.incomplete(home)
+        other = "\n\n".join(t for t in (dlccheck.incomplete_text(partial),
+                                        fan_dlc.unknown_text([p for p in odd if not p.fan]),
                                         fan_dlc.mismatch_text(wrong, home)) if t)
         self.dlcinstalled.setText(other)
         self.dlcinstalled.setVisible(bool(other))
         note = fan_dlc.short_text(fan_dlc.short_names(home))
         self.dlcnote.setText(note)
         self.dlcnote.setVisible(bool(note))
-        self.c2.set_badge(f"{n} installed" if n else "Optional", True if n and not odd and not wrong else None)
+        self.c2.set_badge((f"{n} installed" + (f", {len(partial)} not complete" if partial else "")) if n else
+                          "Optional", True if n and not odd and not wrong and not partial else None)
         state, detail = builder.build_status(cfg.data_home(), cfg["tu_package"])
         label_for = {"built": ("Built", True), "stale": ("Rebuild needed", None), "partial": ("Unfinished", None),
                      "none": ("Not built", None), "nosource": ("Missing sources", False)}[state]

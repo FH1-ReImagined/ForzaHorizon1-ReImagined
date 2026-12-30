@@ -128,6 +128,63 @@ def _region_ok(path, region) -> bool:
     return hashlib.sha1(data).hexdigest() == region["sha1"]
 
 
+def _sizes(folder) -> dict:
+    """{path lower: size} of the files under folder. From the folder listings alone, which on Windows opens no
+    file: the pages ask for it at every refresh."""
+    out, todo, seen = {}, [(str(folder), "")], set()
+    while todo:
+        path, rel = todo.pop()
+        real = os.path.realpath(path)
+        if real in seen:        # a link back up the tree
+            continue
+        seen.add(real)
+        try:
+            with os.scandir(path) as entries:
+                for e in entries:
+                    try:
+                        if e.is_dir():
+                            todo.append((e.path, rel + e.name.lower() + "/"))
+                        else:
+                            out[rel + e.name.lower()] = e.stat().st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return out
+
+
+def incomplete(root) -> list:
+    """[(package name, what is missing)] for the packages under the user data root `root` that hold only a part
+    of their files, as an Install DLC that stopped halfway leaves them (#1283). A package that is in the list is
+    compared with it by names and sizes. Of any other only the .header can tell, which is written last."""
+    from . import datafolder, paths
+    from .fm4cars import PACKAGE as FM4_CARS
+    files = _manifest()[0]
+    base = paths.long_path(Path(root) / DLC_FOLDER)
+    bare = set(datafolder.dlc_without_header(root))
+    out = []
+    for name in sorted(datafolder.dlc_packages(root) - {FM4_CARS}):
+        expected = files.get(_key(name))
+        if expected:
+            have = _sizes(base / name)
+            wrong = sum(have.get(key) != size for key, (_path, size, _sha1) in expected.items())
+            if wrong:
+                out.append((name, f"{wrong} of its {len(expected)} files are missing or incomplete"))
+        elif name in bare:
+            out.append((name, "it has no .header file"))
+    return out
+
+
+def incomplete_text(packages) -> str:
+    """The incomplete packages, for Setup's DLC card ("" when there are none)."""
+    if not packages:
+        return ""
+    return ("Installed DLC that is not complete:\n" +
+            "\n".join(f"- {display_name(name)}: {what}" for name, what in packages) +
+            "\nThe game can crash where it uses that content. Press Install DLC with the pack's file or folder "
+            "again: it replaces what is there.")
+
+
 def installed_problems(root) -> list:
     """[(package name, problem, effect or "")] for the packages installed under the user data root
     `root` that are in the list: files missing or of another size than the intact ones (a partial

@@ -409,10 +409,12 @@ def _copy_error(e: OSError, shown) -> str:
         for long, short in shown:
             if path.startswith(long):
                 return short + path[len(long):]
-        return path
+        if path.startswith("\\\\?\\UNC\\"):      # reached through a link: a real path in none of those folders
+            return "\\\\" + path[8:]
+        return path[4:] if path.startswith("\\\\?\\") else path
 
     if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list):   # copytree: one for each file
-        files = [f"{plain(dst)} ({str(why).split(': ', 1)[0]})" for _src, dst, why in e.args[0]]
+        files = [f"{plain(src)} to {plain(dst)} ({str(why).split(': ', 1)[0]})" for src, dst, why in e.args[0]]
         more = f" and {len(files) - 3} more" if len(files) > 3 else ""
         return "could not copy " + ", ".join(files[:3]) + more
     names = [plain(n) for n in (e.filename, e.filename2) if n is not None]
@@ -475,6 +477,8 @@ def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, da
             except SystemExit as e:
                 log(f"{f.name}: {e}")
                 continue
+            except OSError as e:       # a full disk, no permission: the next package would fail the same way
+                raise InstallError(_copy_error(e, shown)) from e
             for line in buf.getvalue().splitlines():
                 log(line.replace(user_data, plain))
             for path, blocks in bad:

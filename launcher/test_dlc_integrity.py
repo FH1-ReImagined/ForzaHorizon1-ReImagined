@@ -221,14 +221,37 @@ class DeepDataFolder(Fixture):
         failed = [line for line in logs if "No space left" in line]
         self.assertEqual(len(failed), 1, logs)
         part = self.data / DLC / "00000002" / (RALLY + ".part") / self.deep
-        self.assertIn(str(part), failed[0])
+        self.assertIn(f"{self.source / self.deep} to {part} (", failed[0])
         self.assertNotIn(self.mark, failed[0])
+
+    def test_a_package_file_that_cannot_be_written_names_the_plain_path(self):
+        data = bytearray(build_stfs(GOOD))
+        struct.pack_into(">I", data, 0x344, installer.install_dlc.MARKETPLACE)
+        struct.pack_into(">I", data, 0x360, installer.install_dlc.TITLE_ID)
+        source = self.root / "pkgs"
+        source.mkdir()
+        (source / RALLY).write_bytes(data)
+        real = installer.xcontent_extract.extraction_path
+        target = self.data / DLC / "00000002" / RALLY / "b.bin"
+
+        def full(pkg, entry, outdir):
+            real(outdir, entry.path)
+            raise OSError(28, "No space left on device", os.path.join(outdir, entry.path))
+
+        with mock.patch.object(installer.xcontent_extract, "extract", full), \
+                self.assertRaises(installer.InstallError) as caught:
+            installer.install_dlc_folder(str(source), self.data, lambda *_: None, log=lambda _: None)
+        self.assertEqual(str(caught.exception), f"No space left on device: {target}")
 
     def test_a_single_error_is_shown_with_its_plain_path(self):
         long, plain = "\\\\?\\C:\\deep\\data", "C:\\deep\\data"
         error = OSError(13, "Permission denied", long + "\\pack\\a.xml")
         self.assertEqual(installer._copy_error(error, [(long, plain)]),
                          "Permission denied: C:\\deep\\data\\pack\\a.xml")
+        for long, plain in (("\\\\?\\D:\\real\\a.xml", "D:\\real\\a.xml"),
+                            ("\\\\?\\UNC\\pc\\share\\a.xml", "\\\\pc\\share\\a.xml")):
+            self.assertEqual(installer._copy_error(OSError(13, "Permission denied", long), []),
+                             f"Permission denied: {plain}")
 
     def test_the_check_at_play(self):
         paths.long_path(self.installed.parent).mkdir(parents=True)
@@ -238,6 +261,65 @@ class DeepDataFolder(Fixture):
         with mock.patch.object(dlccheck, "_index", side_effect=lambda folder: seen.append(str(folder)) or real(folder)):
             self.assertEqual(dlccheck.installed_problems(self.data), [])
         self.assertTrue(seen and seen[0].startswith(self.mark), seen)
+
+
+class PartOfAPack(Fixture):
+    """0.5.0's Install DLC stopped in a deep folder after 8 of the Rally pack's 452 files, with no header, and the
+    launcher called the pack installed (#1283)."""
+
+    def setUp(self):
+        super().setUp()
+        self.data = self.root / "data"
+        self.packs = self.data / DLC / "00000002"
+
+    def package(self, name):
+        """A package file whose one file is b.bin."""
+        data = bytearray(build_stfs(GOOD))
+        struct.pack_into(">I", data, 0x344, installer.install_dlc.MARKETPLACE)
+        struct.pack_into(">I", data, 0x360, installer.install_dlc.TITLE_ID)
+        source = self.root / "pkgs"
+        source.mkdir()
+        (source / name).write_bytes(data)
+        return source
+
+    def test_installing_an_extracted_folder_again_completes_it(self):
+        self.folder(self.packs, offer=False)
+        self.assertEqual(dlccheck.incomplete(self.data), [(RALLY, "1 of its 2 files are missing or incomplete")])
+        self.assertEqual(len(dlccheck.installed_problems(self.data)), 1)        # Play warns as well
+        self.assertIn("Rally Expansion Pack: 1 of its 2 files", dlccheck.incomplete_text(dlccheck.incomplete(self.data)))
+        self.folder(self.root / "src")
+        installer.install_dlc_folder(str(self.root / "src"), self.data, lambda *_: None, log=lambda _: None)
+        self.assertEqual(dlccheck.incomplete(self.data), [])
+        self.assertEqual(dlccheck.installed_problems(self.data), [])
+        self.assertEqual(dlccheck.incomplete_text([]), "")
+
+    def test_installing_a_package_file_again_completes_it(self):
+        dlccheck.MANIFEST.write_text(json.dumps({"packages": {RALLY: {"b.bin": [len(GOOD), sha1(GOOD)]}}}))
+        dlccheck._load.cache_clear()
+        self.addCleanup(dlccheck._load.cache_clear)
+        source = self.package(RALLY)
+
+        def stopped(pkg, entry, outdir):
+            os.makedirs(outdir)
+            Path(outdir, "b.bin").write_bytes(GOOD[:100])
+            raise OSError(28, "No space left on device", outdir)
+
+        with mock.patch.object(installer.xcontent_extract, "extract", stopped), \
+                self.assertRaises(installer.InstallError):
+            installer.install_dlc_folder(str(source), self.data, lambda *_: None, log=lambda _: None)
+        self.assertEqual(dlccheck.incomplete(self.data), [(RALLY, "1 of its 1 files are missing or incomplete")])
+        installer.install_dlc_folder(str(source), self.data, lambda *_: None, log=lambda _: None)
+        self.assertEqual(dlccheck.incomplete(self.data), [])
+        self.assertEqual((self.packs / RALLY / "b.bin").read_bytes(), GOOD)
+
+    def test_a_pack_that_is_not_in_the_list_needs_its_header(self):
+        (self.packs / "DEADBEEF" / "Media").mkdir(parents=True)
+        self.assertEqual(dlccheck.incomplete(self.data), [("DEADBEEF", "it has no .header file")])
+        header = self.data / DLC / "Headers" / "00000002" / "DEADBEEF.header"
+        header.parent.mkdir(parents=True)
+        header.write_bytes(b"x")
+        self.assertEqual(dlccheck.incomplete(self.data), [])
+        self.assertEqual(dlccheck.incomplete(self.root / "nothing-here"), [])
 
 
 class AtPlay(Fixture):

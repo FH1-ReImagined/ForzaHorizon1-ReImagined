@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import build_env, datafolder, fan_dlc, game, installer
+from forza_launcher import build_env, datafolder, dlccheck, fan_dlc, game, installer
 from forza_launcher.fm4cars import PACKAGE as FM4_CARS
 from test_xcontent import build as build_stfs
 
@@ -494,9 +494,11 @@ class Notices(unittest.TestCase):
         build_env.forget_tools()
         self.addCleanup(build_env.forget_tools)
         for p in (patch("forza_launcher.paths.config_dir", return_value=self.root),
-                  patch.object(build_env, "_detect_tools", return_value=build_env.Tools())):
+                  patch.object(build_env, "_detect_tools", return_value=build_env.Tools()),
+                  patch.object(dlccheck, "_manifest", side_effect=lambda: (self.known_files, {}))):
             p.start()
             self.addCleanup(p.stop)
+        self.known_files = {}       # the packages here are stand-ins, without the real ones' files
         add_official(self.home)
         add_package(self.home, FM4_CARS, "Forza Motorsport 4 cars", 64800)
         cfg = Config(self.root / "launcher.json")
@@ -526,6 +528,22 @@ class Notices(unittest.TestCase):
         self.assertTrue(self.win.play.fan_dlc.isHidden())
         self.assertTrue(self.win.setup.fan_dlc.isHidden())
         self.assertTrue(self.win.setup.dlcinstalled.isHidden())
+
+    def test_a_pack_with_a_part_of_its_files_is_not_simply_installed(self):
+        self.refresh()
+        self.assertEqual(self.win.setup.c2.badge.text(), "3 installed")
+        zipmount = "Media/DLCZips/zipmount.xml"
+        self.known_files = {OFFICIAL[0]: {zipmount.lower(): (zipmount, 4, "x"), "media/b.zip": ("Media/b.zip", 9, "y")}}
+        self.refresh()
+        play, setup = self.win.play, self.win.setup
+        self.assertEqual(setup.c2.badge.text(), "3 installed, 1 not complete")
+        self.assertFalse(setup.dlcinstalled.isHidden())
+        self.assertIn(f"{install_dlc.KNOWN_NAMES[OFFICIAL[0]]}: 1 of its 2 files are missing", setup.dlcinstalled.text())
+        self.assertIn("1 not complete: install again in Setup", play.r_dlc.detail.text())
+        (dlc_root(self.home) / "00000002" / OFFICIAL[0] / "Media" / "b.zip").write_bytes(b"123456789")
+        self.refresh()
+        self.assertEqual(setup.c2.badge.text(), "3 installed")
+        self.assertTrue(setup.dlcinstalled.isHidden())
 
     def test_the_pack_is_named_on_play_and_setup_and_moved_out(self):
         add_fan(self.home)

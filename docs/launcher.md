@@ -602,7 +602,9 @@ the launcher's other DLC copies and its check at Play use `\\?\` paths, and so d
 ([#1283](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/1283)). A game built before that does not
 find those files. An Install DLC before it could not write them either while `LongPathsEnabled` is off (Windows'
 default): after an update from such a version, install the packs again. With it on they were written, and nothing
-has to be installed again.
+has to be installed again. A pack that such an Install DLC left with a part of its files is shown as not complete on
+Setup's DLC card and on Play (`dlccheck.incomplete`: names and sizes against the list of the known packs, or a
+missing `.header` for a pack that is not in it); **Install DLC** again completes it.
 
 ### RecompLauncher and portable mode (#1012)
 
