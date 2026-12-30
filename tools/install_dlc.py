@@ -92,6 +92,9 @@ def _install(pkg, path, user_data):
     name = os.path.basename(path)
     root = os.path.join(user_data, "0000000000000000", f"{h.title_id:08X}")
     dest = os.path.join(root, "00000002", name)
+    headers = os.path.join(root, "Headers", "00000002")
+    header = os.path.join(headers, name + ".header")
+    remove_header(header)
     total = 0
     damaged = []
     for entry in pkg.entries():
@@ -99,9 +102,8 @@ def _install(pkg, path, user_data):
         if bad:
             damaged.append((entry.path, len(bad)))
         total += entry.size
-    headers = os.path.join(root, "Headers", "00000002")
     os.makedirs(headers, exist_ok=True)
-    with open(os.path.join(headers, name + ".header"), "wb") as f:
+    with open(header, "wb") as f:
         f.write(header_bytes(name, h.display_name, h.title_id))
     print(f"{h.display_name}: {total} bytes -> {dest}")
     for p, n in damaged:
@@ -194,11 +196,22 @@ def folder_size(p):
     return sum(os.path.getsize(os.path.join(r, f)) for r, _d, fs in os.walk(p) for f in fs)
 
 
+def remove_header(path):
+    """The header is written last. A reinstall takes the old one away first, so that a pack it leaves half
+    written does not look whole."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 def install_folder(src, name, src_header, user_data, copy=shutil.copy2, display_name=None):
     """Copy an extracted package folder as it is under the user data root, with its header."""
     root = os.path.join(user_data, "0000000000000000", f"{TITLE_ID:08X}")
     dest = os.path.join(root, "00000002", name)
     headers = os.path.join(root, "Headers", "00000002")
+    hp = os.path.join(headers, name + ".header")
+    own = src_header and os.path.exists(hp) and os.path.samefile(src_header, hp)
     if not (os.path.exists(dest) and os.path.samefile(src, dest)):
         part = dest + ".part"
         shutil.rmtree(part, ignore_errors=True)
@@ -207,11 +220,12 @@ def install_folder(src, name, src_header, user_data, copy=shutil.copy2, display_
         except BaseException:
             shutil.rmtree(part, ignore_errors=True)
             raise
+        if not own:
+            remove_header(hp)
         shutil.rmtree(dest, ignore_errors=True)
         os.replace(part, dest)
     os.makedirs(headers, exist_ok=True)
-    hp = os.path.join(headers, name + ".header")
-    if not (src_header and os.path.exists(hp) and os.path.samefile(src_header, hp)):
+    if not own:
         with open(hp, "wb") as f:
             f.write(header_for(name, src_header, display_name))
     return dest

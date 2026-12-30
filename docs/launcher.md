@@ -603,8 +603,11 @@ the launcher's other DLC copies and its check at Play use `\\?\` paths, and so d
 find those files. An Install DLC before it could not write them either while `LongPathsEnabled` is off (Windows'
 default): after an update from such a version, install the packs again. With it on they were written, and nothing
 has to be installed again. A pack that such an Install DLC left with a part of its files is shown as not complete on
-Setup's DLC card and on Play (`dlccheck.incomplete`: names and sizes against the list of the known packs, or a
-missing `.header` for a pack that is not in it); **Install DLC** again completes it.
+Setup's DLC card and on Play (`dlccheck.incomplete`: names and sizes against the list of the known packs);
+**Install DLC** again completes it. A pack without its `.header` file, in the list or not, is shown as that and no
+more. Install DLC writes that file last, and a reinstall removes the old one first. The check runs off the window's
+thread when Play or Setup is opened and after a job (`SetupPage.check_dlc`), and says nothing while a job writes the
+packs or about a file it cannot read.
 
 ### RecompLauncher and portable mode (#1012)
 

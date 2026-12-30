@@ -37,11 +37,11 @@ def _load(path):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+        files = {name.upper(): {p.lower(): (p, int(size), sha1) for p, (size, sha1) in entries.items()}
+                 for name, entries in data.get("packages", {}).items()}
+        damage = {name.upper(): entries for name, entries in data.get("known_damage", {}).items()}
+    except (OSError, ValueError, TypeError, AttributeError):    # missing, not JSON, or not in this form
         return {}, {}
-    files = {name.upper(): {p.lower(): (p, int(size), sha1) for p, (size, sha1) in entries.items()}
-             for name, entries in data.get("packages", {}).items()}
-    damage = {name.upper(): entries for name, entries in data.get("known_damage", {}).items()}
     return files, damage
 
 
@@ -129,8 +129,8 @@ def _region_ok(path, region) -> bool:
 
 
 def _sizes(folder) -> dict:
-    """{path lower: size} of the files under folder. From the folder listings alone, which on Windows opens no
-    file: the pages ask for it at every refresh."""
+    """{path lower: size} of the files under folder, from the folder listings alone, which on Windows opens no
+    file. OSError when a part of it cannot be read: the pack is then not known to be incomplete."""
     out, todo, seen = {}, [(str(folder), "")], set()
     while todo:
         path, rel = todo.pop()
@@ -138,41 +138,49 @@ def _sizes(folder) -> dict:
         if real in seen:        # a link back up the tree
             continue
         seen.add(real)
-        try:
-            with os.scandir(path) as entries:
-                for e in entries:
-                    try:
-                        if e.is_dir():
-                            todo.append((e.path, rel + e.name.lower() + "/"))
-                        else:
-                            out[rel + e.name.lower()] = e.stat().st_size
-                    except OSError:
-                        continue
-        except OSError:
-            continue
+        with os.scandir(path) as entries:
+            for e in entries:
+                if e.is_dir():
+                    todo.append((e.path, rel + e.name.lower() + "/"))
+                    continue
+                try:
+                    out[rel + e.name.lower()] = e.stat().st_size
+                except FileNotFoundError:       # a link to nothing
+                    continue
     return out
 
 
 def incomplete(root) -> list:
-    """[(package name, what is missing)] for the packages under the user data root `root` that hold only a part
-    of their files, as an Install DLC that stopped halfway leaves them (#1283). A package that is in the list is
-    compared with it by names and sizes. Of any other only the .header can tell, which is written last."""
+    """[(package name, what is wrong)] for the packages under the user data root `root` that do not have the files
+    the list says, by names and sizes, as an Install DLC that stopped halfway leaves them (#1283). Nothing is said
+    about a package that is not in the list or that cannot be read."""
     from . import datafolder, paths
-    from .fm4cars import PACKAGE as FM4_CARS
     files = _manifest()[0]
     base = paths.long_path(Path(root) / DLC_FOLDER)
-    bare = set(datafolder.dlc_without_header(root))
     out = []
-    for name in sorted(datafolder.dlc_packages(root) - {FM4_CARS}):
+    for name in sorted(datafolder.dlc_packages(root)):
         expected = files.get(_key(name))
-        if expected:
+        if not expected:
+            continue
+        try:
             have = _sizes(base / name)
-            wrong = sum(have.get(key) != size for key, (_path, size, _sha1) in expected.items())
-            if wrong:
-                out.append((name, f"{wrong} of its {len(expected)} files are missing or incomplete"))
-        elif name in bare:
-            out.append((name, "it has no .header file"))
+        except OSError:
+            continue
+        wrong = sum(have.get(key) != size for key, (_path, size, _sha1) in expected.items())
+        if wrong:
+            out.append((name, f"{wrong} of its {len(expected)} files {'is' if wrong == 1 else 'are'} missing or of "
+                              "another size"))
     return out
+
+
+def installed_state(root) -> tuple:
+    """(incomplete(root), [package without a .header]) for Setup and Play. Install DLC writes the header last, so a
+    pack without one may be only a part, but the missing header is all that is known. A pack is in one list only."""
+    from . import datafolder, fan_dlc
+    partial = incomplete(root)
+    skip = {name for name, _what in partial}
+    return partial, [n for n in datafolder.dlc_without_header(root)
+                     if n not in skip and n.upper() not in fan_dlc.ours()]
 
 
 def incomplete_text(packages) -> str:
@@ -183,6 +191,21 @@ def incomplete_text(packages) -> str:
             "\n".join(f"- {display_name(name)}: {what}" for name, what in packages) +
             "\nThe game can crash where it uses that content. Press Install DLC with the pack's file or folder "
             "again: it replaces what is there.")
+
+
+def without_header_text(names) -> str:
+    """The packages without a .header, for Setup's DLC card ("" when there are none); Play's warning at start
+    (game.content_warnings) says the same."""
+    if not names:
+        return ""
+    return ("Installed DLC that has no .header file:\n" + "\n".join(f"- {display_name(name)}" for name in names) +
+            "\nPress Install DLC with the pack's file or folder again: it writes that file.")
+
+
+def state_summary(partial, bare) -> str:
+    """"1 not complete, 2 without a header", or ""."""
+    return ", ".join(t for t in (f"{len(partial)} not complete" if partial else "",
+                                 f"{len(bare)} without a header" if bare else "") if t)
 
 
 def installed_problems(root) -> list:
@@ -206,7 +229,7 @@ def installed_problems(root) -> list:
                  if have.get(key, (None, None))[1] != size]
         if wrong:
             out.append((name, f"{_summary(wrong)} {'is' if len(wrong) == 1 else 'are'} missing or "
-                              "incomplete", ""))
+                              "of another size", ""))
         for path, regions in damage.get(_key(name), {}).items():
             if path in wrong or path.lower() not in have:
                 continue

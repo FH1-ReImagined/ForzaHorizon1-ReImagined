@@ -2108,9 +2108,10 @@ no crash; without it five of six crashed. A watch that is cancelled twice is now
 1810 ([ReIGlue #147](https://github.com/FH1-ReImagined/ReIGlue/pull/147)), Windows: files whose full path
 is 260 characters or longer open, whatever Windows' long path setting is (#1283). In a deep data folder the
 game was told that some files of an installed DLC pack do not exist, and crashed when Horizon Rally loaded.
-On Windows 11 (GeForce GTX 1650 Ti, long paths off) a build with this change drove Rally Heats to the finish
-from a data folder of 104 characters, where 0.5.0 crashes, and played as before from a short one. That build
-had 1630 but not 1820. A file that is there but cannot be opened is now logged once, on every system
+On Windows 11 (GeForce GTX 1650 Ti, Vulkan, long paths off) a build with this change drove Rally Heats to the
+finish from a data folder of 104 characters, where 0.5.0 crashes, and played as before from a short one. That
+build had 1630 but not 1820. Direct3D 12 was not run. A run with this pin follows on Windows before the merge.
+A file that is there but cannot be opened is now logged once, on every system
 (`Cannot open host file`). Install DLC needs its own half of the fix ([launcher.md](launcher.md)).
 
 Pinned at `92490dd`, ReIGlue main at #147's merge commit. Over `79ee134` it brings 1630, 1820 and 1810.

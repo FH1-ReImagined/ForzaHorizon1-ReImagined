@@ -452,6 +452,8 @@ class MainWindow(QMainWindow):
         button.setChecked(True)
         if focus:
             button.setFocus(Qt.OtherFocusReason)
+        if i in (0, 1):
+            self.setup.check_dlc()      # the packs may have changed outside the launcher
         if i == 0:
             self.play.refresh()
         elif i == 1:

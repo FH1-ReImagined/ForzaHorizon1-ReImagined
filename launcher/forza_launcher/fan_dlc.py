@@ -103,10 +103,10 @@ def header_file(hdr_dir: Path, name: str):
     """The header of package `name` in `hdr_dir`: <name>.header, or a file of that name in another case
     (a copy made on Windows); None when there is none."""
     exact = hdr_dir / (name + ".header")
-    if exact.is_file():
-        return exact
     want = (name + ".header").lower()
     try:
+        if exact.is_file():     # raises for a folder it may not read
+            return exact
         with os.scandir(hdr_dir) as it:
             for e in it:
                 if e.name.lower() == want and e.is_file():
