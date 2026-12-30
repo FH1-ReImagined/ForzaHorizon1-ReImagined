@@ -1784,8 +1784,24 @@ class RowsShowTheirSettingTests(unittest.TestCase):
     on the same data folder saved as soon as its own save or look takes them in."""
 
     setUp = InGameWindowSyncTests.setUp
-    window = InGameWindowSyncTests.window
     finish_game = InGameWindowSyncTests._finish_game
+
+    def window(self, cfg):
+        from forza_launcher.ui.window import MainWindow
+        win = MainWindow(cfg)
+        self.addCleanup(self.done, win)
+        self.app.processEvents()
+        return win
+
+    def done(self, win):
+        """Close a window and free it (about 30 MB each, and these tests open many)."""
+        import gc
+        import shiboken6
+        if shiboken6.isValid(win):
+            win.close()
+            self.app.processEvents()
+            shiboken6.delete(win)
+            gc.collect()
 
     def rows(self):
         return json.loads((self.root / ingame.FILENAME).read_text(encoding="utf-8"))["settings"]
@@ -1904,7 +1920,7 @@ class RowsShowTheirSettingTests(unittest.TestCase):
                 text = win.footer.text()
                 self.assertIn("Your launcher change of Resolution preset (1440p)", text)
                 self.assertIn("set Resolution preset 1080p", text)
-                win.close()
+                self.done(win)
 
     # every kind of editor the page makes (make_control): (kind, key, category, the value shown, the newer one)
     EDITORS = (("fps", "frame_rate", "Display", 60, 120), ("combo", "resolution", "Graphics", "1080p", "1440p"),
@@ -1949,8 +1965,7 @@ class RowsShowTheirSettingTests(unittest.TestCase):
                     self.assertEqual(win.cfg.settings[key], newer)
                     win.settings.flush()
                     self.assertEqual(self.stored()[key], newer)
-                    win.close()
-                    self.app.processEvents()
+                    self.done(win)
 
     def test_a_reset_and_the_card_buttons_keep_their_values_with_a_row_focused(self):
         # The same through main's own rebuilds: the player's last row still has the focus when a button's rebuild runs
@@ -1979,7 +1994,7 @@ class RowsShowTheirSettingTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(win.cfg.settings["frame_rate"], wanted)
                 self.assertEqual((self.stored()["frame_rate"], self.rows()["frame_rate"]), (wanted, str(wanted)))
-                win.close()
+                self.done(win)
 
     def test_a_typed_value_is_stored_when_the_row_loses_the_focus(self):
         # What the player did enter still counts: typed, then the window behind another one, Tab, or Enter.
@@ -2003,7 +2018,7 @@ class RowsShowTheirSettingTests(unittest.TestCase):
                         QTest.keyClick(line, Qt.Key_Return)
                     win.settings.flush()
                     self.assertEqual(self.stored()[key], wanted)
-                    win.close()
+                    self.done(win)
 
     def test_a_value_being_typed_survives_the_games_exit(self):
         # The game's exit takes a Save of other rows in while the player types: the row is neither rebuilt nor stored
@@ -2105,8 +2120,8 @@ class RowsShowTheirSettingTests(unittest.TestCase):
                 self.assertEqual(b.cfg.settings["window_width"], 1600)
                 self.assertEqual(b.settings.rows["window_width"].control.value(), 1600)
                 self.assertEqual(set(threads), {threading.main_thread()})
-                a.close()
-                b.close()
+                self.done(a)
+                self.done(b)
 
     def test_an_in_game_note_goes_when_the_change_that_replaces_it_is_saved(self):
         # A Save of DLSS this card can't run is held with its note; AMD FSR 3 picked instead goes into the file: the
