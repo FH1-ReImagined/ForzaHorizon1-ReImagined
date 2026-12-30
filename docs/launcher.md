@@ -596,8 +596,12 @@ is refused before any download. That covers CMake's compiler check object while 
 P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
 characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
 and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
-themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
-characters below P without them, which this count does not cover.
+themselves. DLC files are deeper, up to about 180 characters below P, so in a P of more than about 80 characters
+some pass the limit. This count leaves them out because nothing that is held to the limit opens them: Install DLC,
+the launcher's other DLC copies and its check at Play use `\\?\` paths, and so does the game, from ReIGlue 1810 on
+([#1283](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/1283)). A game built before that does not
+find those files, and an Install DLC before it could not write them: after an update from such a version, install
+the packs again.
 
 ### RecompLauncher and portable mode (#1012)
 

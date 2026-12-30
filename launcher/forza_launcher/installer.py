@@ -410,6 +410,10 @@ def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, da
         log(f"skipping {n}: {why}")
     if not found and not dirs:
         raise InstallError(_NO_DLC)
+    # A pack's files nest up to about 180 characters below the data folder: in a deep one, past Windows'
+    # 260-character limit (#1283). The game opens them there; the log shows the plain path.
+    plain, user_data = str(user_data), str(paths.long_path(user_data))
+    dirs = [(str(paths.long_path(d)), *rest) for d, *rest in dirs]
     total = 0
     for _f, _n, pkg in found:
         try:
@@ -448,19 +452,19 @@ def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, da
             buf = io.StringIO()
             try:
                 with contextlib.redirect_stdout(buf):
-                    bad = install_dlc.install(str(f), str(user_data)) or []
+                    bad = install_dlc.install(str(f), user_data) or []
             except SystemExit as e:
                 log(f"{f.name}: {e}")
                 continue
             for line in buf.getvalue().splitlines():
-                log(line)
+                log(line.replace(user_data, plain))
             for path, blocks in bad:
                 damaged.append((name, f"{path} has {blocks} damaged 4 KB block(s)"))
             count += 1
         for d, name, disp, header in dirs:
             digests.clear()
             try:
-                install_dlc.install_folder(d, name, header, str(user_data), copy=copy, display_name=disp)
+                install_dlc.install_folder(d, name, header, user_data, copy=copy, display_name=disp)
             except OSError as e:
                 log(f"{name}: {e}")
                 continue

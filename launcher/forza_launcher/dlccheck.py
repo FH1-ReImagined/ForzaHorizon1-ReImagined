@@ -132,8 +132,9 @@ def installed_problems(root) -> list:
     """[(package name, problem, effect or "")] for the packages installed under the user data root
     `root` that are in the list: files missing or of another size than the intact ones (a partial
     or damaged copy), and the regions known to be damaged in copies that go around."""
+    from . import paths
     files, damage = _manifest()
-    base = Path(root) / DLC_FOLDER
+    base = paths.long_path(Path(root) / DLC_FOLDER)     # a pack's files nest past MAX_PATH in a deep folder (#1283)
     try:
         names = sorted(os.listdir(base))
     except OSError:

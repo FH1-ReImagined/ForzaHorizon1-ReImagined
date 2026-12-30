@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import crash_report, dlccheck, game, installer  # noqa: E402
+from forza_launcher import crash_report, dlccheck, game, installer, paths  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 from test_xcontent import build as build_stfs  # noqa: E402
 
@@ -132,6 +132,77 @@ class InstallFromFolder(Fixture):
         _n, logs, bad = self.install(src)
         self.assertEqual(len(bad), 1, logs)
         self.assertIn("damaged 4 KB block", bad[0][1])
+
+
+class DeepDataFolder(Fixture):
+    """#1283: in a deep data folder a pack's files pass Windows' 260-character limit, so Install DLC and the
+    check at Play must use the extended form of the path."""
+
+    def setUp(self):
+        super().setUp()
+        # As in the report: a data folder of 104 characters (longer where the temporary folder is).
+        self.data = self.root / ("d" * max(8, 104 - len(str(self.root)) - 1))
+        self.data.mkdir()
+        self.deep = Path("Media/DLCZips/1600_pri_65/Media/gamemodes/animations") / ("a" * 40) / "cutscenes.xml"
+        self.installed = self.data / DLC / "00000002" / RALLY / self.deep
+        self.assertGreater(len(str(self.installed)), 260)
+        dlccheck.MANIFEST.write_text(json.dumps({"packages": {RALLY: {self.deep.as_posix(): [3, sha1(b"abc")]}}}))
+        self.source = self.root / "src" / RALLY
+        paths.long_path((self.source / self.deep).parent).mkdir(parents=True)
+        paths.long_path(self.source / self.deep).write_bytes(b"abc")
+
+        # GitHub's Windows PCs may have long paths switched on, which hides a plain path, so the calls themselves
+        # are checked. Off Windows long_path changes nothing: a link stands in for the prefix there.
+        if paths.IS_WINDOWS:
+            self.mark = "\\\\?\\"
+        else:
+            self.mark = str(self.root / "extended")
+            Path(self.mark).symlink_to("/", target_is_directory=True)
+            patcher = mock.patch.object(paths, "long_path", side_effect=lambda p, windows=None: Path(
+                p if str(p).startswith(self.mark) else self.mark + str(p)))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def install(self, source, function):
+        logs, calls = [], []
+        real = getattr(installer.install_dlc, function)
+
+        def spy(*args, **kwargs):
+            calls.append(args)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(installer.install_dlc, function, spy):
+            n = installer.install_dlc_folder(str(source), self.data, lambda *_: None, log=logs.append)
+        self.assertEqual((n, len(calls)), (1, 1), logs)
+        self.assertFalse([line for line in logs if self.mark in line or "WARNING" in line], logs)
+        return calls[0], logs
+
+    def test_an_extracted_folder(self):
+        (source, _name, _header, data), _logs = self.install(self.root / "src", "install_folder")
+        self.assertTrue(source.startswith(self.mark), source)
+        self.assertTrue(data.startswith(self.mark), data)
+        self.assertEqual(paths.long_path(self.installed).read_bytes(), b"abc")
+
+    def test_a_package_file(self):
+        data = bytearray(build_stfs(GOOD))
+        struct.pack_into(">I", data, 0x344, installer.install_dlc.MARKETPLACE)
+        struct.pack_into(">I", data, 0x360, installer.install_dlc.TITLE_ID)
+        source = self.root / "pkgs"
+        source.mkdir()
+        (source / RALLY).write_bytes(data)
+        (_package, user_data), logs = self.install(source, "install")
+        self.assertTrue(user_data.startswith(self.mark), user_data)
+        self.assertTrue(any(str(self.data) in line for line in logs), logs)
+        self.assertEqual((self.data / DLC / "00000002" / RALLY / "b.bin").read_bytes(), GOOD)
+
+    def test_the_check_at_play(self):
+        paths.long_path(self.installed.parent).mkdir(parents=True)
+        paths.long_path(self.installed).write_bytes(b"abc")
+        seen = []
+        real = dlccheck._index
+        with mock.patch.object(dlccheck, "_index", side_effect=lambda folder: seen.append(str(folder)) or real(folder)):
+            self.assertEqual(dlccheck.installed_problems(self.data), [])
+        self.assertTrue(seen and seen[0].startswith(self.mark), seen)
 
 
 class AtPlay(Fixture):
