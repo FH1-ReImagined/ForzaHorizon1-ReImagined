@@ -401,6 +401,24 @@ def install_dlc_folder(folder: str, user_data: Path, progress, cancelled=lambda:
                 stage.parent.rmdir()          # only when empty
 
 
+def _copy_error(e: OSError, shown) -> str:
+    """The error of copying a folder, for the log. An OSError's own text has its paths in the extended form and
+    with every backslash doubled; `shown` is [(extended path, plain path)] of the folders they are in."""
+    def plain(path):
+        path = str(path)
+        for long, short in shown:
+            if path.startswith(long):
+                return short + path[len(long):]
+        return path
+
+    if isinstance(e, shutil.Error) and e.args and isinstance(e.args[0], list):   # copytree: one for each file
+        files = [f"{plain(dst)} ({str(why).split(': ', 1)[0]})" for _src, dst, why in e.args[0]]
+        more = f" and {len(files) - 3} more" if len(files) > 3 else ""
+        return "could not copy " + ", ".join(files[:3]) + more
+    names = [plain(n) for n in (e.filename, e.filename2) if n is not None]
+    return f"{e.strerror}: {' -> '.join(names)}" if e.strerror and names else str(e)
+
+
 def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, damaged):
     warning = dlc_warning([(f.name, name) for f, name, _ in found] +
                           [(name, display) for _, name, display, _ in dirs], _fan_names(found, dirs))
@@ -411,8 +429,9 @@ def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, da
     if not found and not dirs:
         raise InstallError(_NO_DLC)
     # A pack's files nest up to about 180 characters below the data folder: in a deep one, past Windows'
-    # 260-character limit (#1283). The game opens them there; the log shows the plain path.
+    # 260-character limit (#1283). The game opens them there from ReIGlue 1810 on; the log shows plain paths.
     plain, user_data = str(user_data), str(paths.long_path(user_data))
+    shown = [(user_data, plain)] + [(str(paths.long_path(d)), str(d)) for d, *_ in dirs]
     dirs = [(str(paths.long_path(d)), *rest) for d, *rest in dirs]
     total = 0
     for _f, _n, pkg in found:
@@ -466,7 +485,7 @@ def _install_found(found, dirs, skipped, user_data, progress, cancelled, log, da
             try:
                 install_dlc.install_folder(d, name, header, user_data, copy=copy, display_name=disp)
             except OSError as e:
-                log(f"{name}: {e}")
+                log(f"{name}: {_copy_error(e, shown)}")
                 continue
             log(f"{disp}: {name}" + ("" if header else " (header generated)"))
             count += 1

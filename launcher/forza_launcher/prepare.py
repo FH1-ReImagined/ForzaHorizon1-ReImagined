@@ -96,7 +96,8 @@ LEFTOVERS = (GAME_NEW, GAME_NEW + ".part", GAME_NEW + ".carrying", GAME_OLD, CHE
 # toolchain 116, SDK 106, game 76. clang-cl's temporary objects (<object without .obj>-<8 hex>.obj.tmp, 13 more than
 # the object) and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use
 # extended paths themselves. DLC files nest up to about 180 characters below P, past this budget: the launcher
-# writes and checks them through \\?\ paths (paths.long_path), and the game opens them that way too (#1283).
+# writes and checks them through \\?\ paths (paths.long_path), and the game opens them that way
+# too, from ReIGlue 1810 on (#1283).
 PATH_LIMIT = 259
 DEEPEST_UNDER_P = 140
 TOO_LONG_RE = re.compile(r"filename or extension is too long|file ?name too long|path too long|"

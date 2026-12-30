@@ -3,6 +3,8 @@ folder (a Xenia content folder) that has no hash table (#86, #327, #422):
 python3 -m unittest launcher/test_dlc_integrity.py"""
 import hashlib
 import json
+import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -143,6 +145,10 @@ class DeepDataFolder(Fixture):
         # As in the report: a data folder of 104 characters (longer where the temporary folder is).
         self.data = self.root / ("d" * max(8, 104 - len(str(self.root)) - 1))
         self.data.mkdir()
+        # The fixture removes its folder through the plain path, which cannot reach these files on a Windows PC
+        # with long paths off (the default).
+        for folder in (self.data, self.root / "src"):
+            self.addCleanup(shutil.rmtree, paths.long_path(folder), ignore_errors=True)
         self.deep = Path("Media/DLCZips/1600_pri_65/Media/gamemodes/animations") / ("a" * 40) / "cutscenes.xml"
         self.installed = self.data / DLC / "00000002" / RALLY / self.deep
         self.assertGreater(len(str(self.installed)), 260)
@@ -190,10 +196,39 @@ class DeepDataFolder(Fixture):
         source = self.root / "pkgs"
         source.mkdir()
         (source / RALLY).write_bytes(data)
-        (_package, user_data), logs = self.install(source, "install")
+        written = []
+        real = installer.xcontent_extract.extraction_path
+        with mock.patch.object(installer.xcontent_extract, "extraction_path",
+                               side_effect=lambda *a: written.append(real(*a)) or written[-1]):
+            (_package, user_data), logs = self.install(source, "install")
         self.assertTrue(user_data.startswith(self.mark), user_data)
+        # Where the files really go: extraction_path works the path out again (off Windows it follows the link).
+        prefix = self.mark if paths.IS_WINDOWS else os.path.realpath(self.data)
+        self.assertTrue(written and all(str(p).startswith(prefix) for p in written), written)
         self.assertTrue(any(str(self.data) in line for line in logs), logs)
         self.assertEqual((self.data / DLC / "00000002" / RALLY / "b.bin").read_bytes(), GOOD)
+
+    def test_a_failed_copy_is_logged_with_plain_paths(self):
+        real, logs = installer.dlccheck.copy_file, []
+
+        def full(src, dst):
+            if os.path.basename(src) == "cutscenes.xml":
+                raise OSError(28, "No space left on device", dst)
+            return real(src, dst)
+
+        with mock.patch.object(installer.dlccheck, "copy_file", full), self.assertRaises(installer.InstallError):
+            installer.install_dlc_folder(str(self.root / "src"), self.data, lambda *_: None, log=logs.append)
+        failed = [line for line in logs if "No space left" in line]
+        self.assertEqual(len(failed), 1, logs)
+        part = self.data / DLC / "00000002" / (RALLY + ".part") / self.deep
+        self.assertIn(str(part), failed[0])
+        self.assertNotIn(self.mark, failed[0])
+
+    def test_a_single_error_is_shown_with_its_plain_path(self):
+        long, plain = "\\\\?\\C:\\deep\\data", "C:\\deep\\data"
+        error = OSError(13, "Permission denied", long + "\\pack\\a.xml")
+        self.assertEqual(installer._copy_error(error, [(long, plain)]),
+                         "Permission denied: C:\\deep\\data\\pack\\a.xml")
 
     def test_the_check_at_play(self):
         paths.long_path(self.installed.parent).mkdir(parents=True)

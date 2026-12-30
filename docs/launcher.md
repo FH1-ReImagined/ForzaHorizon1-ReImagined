@@ -600,8 +600,9 @@ themselves. DLC files are deeper, up to about 180 characters below P, so in a P 
 some pass the limit. This count leaves them out because nothing that is held to the limit opens them: Install DLC,
 the launcher's other DLC copies and its check at Play use `\\?\` paths, and so does the game, from ReIGlue 1810 on
 ([#1283](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/1283)). A game built before that does not
-find those files, and an Install DLC before it could not write them: after an update from such a version, install
-the packs again.
+find those files. An Install DLC before it could not write them either while `LongPathsEnabled` is off (Windows'
+default): after an update from such a version, install the packs again. With it on they were written, and nothing
+has to be installed again.
 
 ### RecompLauncher and portable mode (#1012)
 
