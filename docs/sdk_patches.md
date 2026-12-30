@@ -2009,7 +2009,7 @@ compiled, by the Windows build, and has run on no GPU yet.
 
 First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brought 1570
 (#126's merge `4f53094`). ReIGlue's own list then counted 260 commits. The pin then moved to
-`8ee7503` (below), then to `79ee134` (last section).
+`8ee7503` (below), then to `79ee134` and `92490dd` (last two sections).
 
 ## ReIGlue 1590: clear views on their 1x owner by default (#1221)
 
@@ -2086,4 +2086,32 @@ macOS only:
   backdrop stays on the HUD layer on macOS with the native HUD. No other platform is touched.
 
 Pinned at `79ee134`, ReIGlue main at #94's merge commit. Over `8ee7503` it brings 1600, 1610, 1660,
-1690, 1700, 1740, 1750, 1780, 1790 and 1260.
+1690, 1700, 1740, 1750, 1780, 1790 and 1260. The pin then moved to `92490dd` (below).
+
+## ReIGlue 1630, 1820 and 1810: ambient occlusion inputs, texture watches, long Windows paths (#1283)
+
+1630 ([ReIGlue #133](https://github.com/FH1-ReImagined/ReIGlue/pull/133)), Vulkan: **Ambient occlusion**
+(`world_ambient_occlusion`, off by default) checks that its depth and stencil inputs cover the whole
+scene before it reads them. With a depth input that is too small it now leaves the shadows as they are,
+where it used to read outside the image; a stencil input that is too small counts as a missing one. With
+inputs of the right size the picture is meant to stay the same. ReIGlue's script tests check both guards
+and compile the passes.
+
+1820 ([ReIGlue #149](https://github.com/FH1-ReImagined/ReIGlue/pull/149)), Vulkan and Direct3D 12: a
+texture that is destroyed reads the handles of its memory watches under the lock. Before, a write by the
+game at that moment could free the same watch twice, and a later write then crashed the game. That was
+seen only in test runs of a change that is not merged, whose test switch destroys every texture at the
+end of every frame. The same code was in the SDK pinned until now, but a normal build never showed it.
+With the fix, eight such test runs of three minutes (the Windows build under Proton on Linux, Vulkan) had
+no crash; without it five of six crashed. A watch that is cancelled twice is now left alone and logged once.
+
+1810 ([ReIGlue #147](https://github.com/FH1-ReImagined/ReIGlue/pull/147)), Windows: files whose full path
+is 260 characters or longer open, whatever Windows' long path setting is (#1283). In a deep data folder the
+game was told that some files of an installed DLC pack do not exist, and crashed when Horizon Rally loaded.
+On Windows 11 (GeForce GTX 1650 Ti, long paths off) a build with this change drove Rally Heats to the finish
+from a data folder of 104 characters, where 0.5.0 crashes, and played as before from a short one. That build
+had 1630 but not 1820. A file that is there but cannot be opened is now logged once, on every system
+(`Cannot open host file`). Install DLC needs its own half of the fix ([launcher.md](launcher.md)).
+
+Pinned at `92490dd`, ReIGlue main at #147's merge commit. Over `79ee134` it brings 1630, 1820 and 1810.
+ReIGlue's own list now counts 274 commits.
