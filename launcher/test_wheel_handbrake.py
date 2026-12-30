@@ -20,7 +20,7 @@ from forza_launcher.gamepad import DeviceInfo
 
 try:
     from PySide6.QtWidgets import QApplication
-    import sdl2
+    from forza_launcher import sdl3
     from test_wheel_devices import VirtualDevice
 except ImportError:
     QApplication = None
@@ -162,7 +162,7 @@ class Bindings(unittest.TestCase):
         self.assertEqual(d.feed(b.Snapshot((0, -32768), (False, True))), b.Detection("button", 1))
 
 
-@unittest.skipIf(QApplication is None, "PySide6 or PySDL2 is not installed")
+@unittest.skipIf(QApplication is None, "PySide6 is not installed")
 class EditorWithAHandbrake(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -176,7 +176,7 @@ class EditorWithAHandbrake(unittest.TestCase):
         self.cfg = Config(Path(self.temp.name) / "launcher.json")
         self.backend = Joysticks()
         self.wheel = VirtualDevice("SIMAGIC EVO PRO", 0x3670, 0x0502, 4, 20, 1,
-                                   sdl2.SDL_JOYSTICK_TYPE_WHEEL)
+                                   sdl3.JoystickType.WHEEL)
         self.handbrake = VirtualDevice("SIMAGIC TB-RS Handbrake", 0x3670, 0x0A04, 1, 2)
         for d in (self.handbrake, self.wheel):
             self.addCleanup(d.detach)

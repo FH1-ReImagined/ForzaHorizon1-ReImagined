@@ -391,6 +391,10 @@ class NativeTuningDistribution(unittest.TestCase):
         package["main"].__globals__["REPO"] = self.project
         (self.project / "launcher" / "forza_launcher").mkdir(parents=True)
         (self.project / "launcher" / "main.py").write_text("synthetic launcher")
+        packaging = self.project / "launcher" / "packaging"
+        packaging.mkdir()
+        for helper in ("prepare_sdl3.py", "gamepad_smoke.py"):
+            (packaging / helper).write_text("synthetic " + helper)
         (self.project / "LICENSE").write_text("synthetic license")
         (self.project / "NOTICE.md").write_text("synthetic notice")
         (self.project / "PRIVACY.md").write_text("synthetic privacy policy")

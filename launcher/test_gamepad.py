@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forza_launcher import sdl3
 from forza_launcher.gamepad import Actions, SDLController, State
 
 
@@ -76,49 +77,48 @@ class SignalTests(unittest.TestCase):
 class SDLTests(unittest.TestCase):
     """Use SDL's virtual device, exercising the shipped native library on each OS."""
     def setUp(self):
-        import sdl2
-        self.s = sdl2
+        self.s = sdl3.load()
         self.backend = SDLController()
         self.addCleanup(self.backend.close)
-        self.index = sdl2.SDL_JoystickAttachVirtual(sdl2.SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 21, 0)
-        self.assertGreaterEqual(self.index, 0, sdl2.SDL_GetError())
-        self.addCleanup(lambda: sdl2.SDL_JoystickDetachVirtual(self.index))
-        self.joystick = sdl2.SDL_JoystickOpen(self.index)
+        self.index = sdl3.attach_virtual(self.s, sdl3.JoystickType.GAMEPAD, 6, 21, 0)
+        self.assertGreater(self.index, 0, self.s.SDL_GetError())
+        self.addCleanup(lambda: self.s.SDL_DetachVirtualJoystick(self.index))
+        self.joystick = self.s.SDL_OpenJoystick(self.index)
         self.assertTrue(self.joystick)
-        self.addCleanup(lambda: sdl2.SDL_JoystickClose(self.joystick))
+        self.addCleanup(lambda: self.s.SDL_CloseJoystick(self.joystick))
         # A real controller may be attached to the developer's machine: explicitly select our fixture.
-        self.backend.controller = sdl2.SDL_GameControllerOpen(self.index)
-        self.assertTrue(self.backend.controller, sdl2.SDL_GetError())
+        self.backend.controller = self.s.SDL_OpenGamepad(self.index)
+        self.assertTrue(self.backend.controller, self.s.SDL_GetError())
 
     def test_native_mapping_axes_and_buttons(self):
         s = self.s
-        for name, button in (("accept", s.SDL_CONTROLLER_BUTTON_A),
-                             ("back", s.SDL_CONTROLLER_BUTTON_B),
-                             ("next", s.SDL_CONTROLLER_BUTTON_RIGHTSHOULDER),
-                             ("previous", s.SDL_CONTROLLER_BUTTON_LEFTSHOULDER),
-                             ("up", s.SDL_CONTROLLER_BUTTON_DPAD_UP),
-                             ("down", s.SDL_CONTROLLER_BUTTON_DPAD_DOWN),
-                             ("left", s.SDL_CONTROLLER_BUTTON_DPAD_LEFT),
-                             ("right", s.SDL_CONTROLLER_BUTTON_DPAD_RIGHT)):
-            self.assertEqual(s.SDL_JoystickSetVirtualButton(self.joystick, button, 1), 0)
+        for name, button in (("accept", sdl3.Button.SOUTH),
+                             ("back", sdl3.Button.EAST),
+                             ("next", sdl3.Button.RIGHT_SHOULDER),
+                             ("previous", sdl3.Button.LEFT_SHOULDER),
+                             ("up", sdl3.Button.DPAD_UP),
+                             ("down", sdl3.Button.DPAD_DOWN),
+                             ("left", sdl3.Button.DPAD_LEFT),
+                             ("right", sdl3.Button.DPAD_RIGHT)):
+            self.assertTrue(s.SDL_SetJoystickVirtualButton(self.joystick, button, True))
             self.assertIn(name, self.backend.read().buttons)
-            s.SDL_JoystickSetVirtualButton(self.joystick, button, 0)
-        s.SDL_JoystickSetVirtualAxis(self.joystick, s.SDL_CONTROLLER_AXIS_LEFTX, -24000)
-        s.SDL_JoystickSetVirtualAxis(self.joystick, s.SDL_CONTROLLER_AXIS_LEFTY, 29000)
+            s.SDL_SetJoystickVirtualButton(self.joystick, button, 0)
+        s.SDL_SetJoystickVirtualAxis(self.joystick, sdl3.Axis.LEFTX, -24000)
+        s.SDL_SetJoystickVirtualAxis(self.joystick, sdl3.Axis.LEFTY, 29000)
         state = self.backend.read()
         self.assertEqual((state.x, state.y), (-24000, 29000))
 
     def test_hotplug_and_cleanup(self):
         first = self.backend.read().device
-        self.s.SDL_JoystickDetachVirtual(self.index)
+        self.s.SDL_DetachVirtualJoystick(self.index)
         state = self.backend.read()
         self.assertTrue(state is None or state.device != first)
-        self.index = self.s.SDL_JoystickAttachVirtual(self.s.SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 21, 0)
-        self.assertGreaterEqual(self.index, 0)
+        self.index = sdl3.attach_virtual(self.s, sdl3.JoystickType.GAMEPAD, 6, 21, 0)
+        self.assertGreater(self.index, 0)
         # If another physical device was selected, release it so this fixture can be selected.
         if self.backend.controller:
-            self.s.SDL_GameControllerClose(self.backend.controller)
-        self.backend.controller = self.s.SDL_GameControllerOpen(self.index)
+            self.s.SDL_CloseGamepad(self.backend.controller)
+        self.backend.controller = self.s.SDL_OpenGamepad(self.index)
         self.assertNotEqual(self.backend.read().device, first)
         self.backend.close()
         self.backend.close()
@@ -198,15 +198,15 @@ class NavigationTests(unittest.TestCase):
         started.assert_called_once_with()
 
     def test_native_virtual_controller_reaches_play_signal(self):
-        import sdl2 as s
+        s = sdl3.load()
         native = SDLController()
         self.addCleanup(native.close)
-        index = s.SDL_JoystickAttachVirtual(s.SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 21, 0)
-        self.assertGreaterEqual(index, 0)
-        self.addCleanup(lambda: s.SDL_JoystickDetachVirtual(index))
-        joystick = s.SDL_JoystickOpen(index)
-        self.addCleanup(lambda: s.SDL_JoystickClose(joystick))
-        native.controller = s.SDL_GameControllerOpen(index)
+        index = sdl3.attach_virtual(s, sdl3.JoystickType.GAMEPAD, 6, 21, 0)
+        self.assertGreater(index, 0)
+        self.addCleanup(lambda: s.SDL_DetachVirtualJoystick(index))
+        joystick = s.SDL_OpenJoystick(index)
+        self.addCleanup(lambda: s.SDL_CloseJoystick(joystick))
+        native.controller = s.SDL_OpenGamepad(index)
         self.assertTrue(native.controller)
         self.nav.backend = native
         self.win.play.play_requested.disconnect()
@@ -214,7 +214,7 @@ class NavigationTests(unittest.TestCase):
         self.win.play.play_requested.connect(started)
         self.win.play.mode = "play"
         self.nav.poll()  # neutral
-        s.SDL_JoystickSetVirtualButton(joystick, s.SDL_CONTROLLER_BUTTON_A, 1)
+        s.SDL_SetJoystickVirtualButton(joystick, sdl3.Button.SOUTH, 1)
         self.nav.poll()
         self.app.processEvents()
         self.nav.poll()  # a held button must not start the game twice

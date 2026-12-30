@@ -40,8 +40,8 @@ SUMS = common.SUMS
 INCOMPLETE = common.INCOMPLETE
 NOTES = """\
 Unchanged copies of the files the Linux Flatpak's manifest \
-(flatpak/io.github.dyotson.ForzaHorizon1ReImagined.yml) downloads while it is built: MIT Kerberos's \
-source tarball and the Python wheels of PySide6, shiboken6, PySDL2, pysdl2-dll and certifi. \
+(flatpak/io.github.dyotson.ForzaHorizon1ReImagined.yml) downloads while it is built: MIT Kerberos \
+and SDL3 source tarballs and the Python wheels of PySide6, shiboken6 and certifi. \
 The project's CI builds the Flatpak from their own hosts and uses these copies only when a host can't \
 be reached. This is not a release of the game or the launcher.
 
@@ -51,8 +51,8 @@ uses a copy.
 
 Licenses: each file carries its own. MIT Kerberos is under the MIT license (NOTICE in the tarball); \
 PySide6 and shiboken6 (Qt for Python, with Qt 6 inside) are under the GNU Lesser General Public \
-License version 3, and the Qt Project publishes their source at https://download.qt.io/; PySDL2 is \
-public domain (CC0); pysdl2-dll carries SDL2 under the zlib license; certifi is under the Mozilla \
+License version 3, and the Qt Project publishes their source at https://download.qt.io/; SDL3 is \
+under the zlib license; certifi is under the Mozilla \
 Public License 2.0.
 """
 
