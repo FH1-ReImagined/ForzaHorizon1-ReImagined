@@ -215,9 +215,9 @@ def _merge_graphics_record(base, mine, theirs, merged, folder=None):
             launcher[key] = ingame.PENDING
             if key in lost_base:
                 base[key] = json.loads(json.dumps(lost_base[key]))   # (what that change's settings differ from)
-        met = [k for k in lost.get("met_save") or [] if k in keys]
+        met = {k: v for k, v in ingame.met_save(lost).items() if k in keys}
         if met:   # (waited when a look met a Save: said when it goes in)
-            record["met_save"] = [*(k for k in record.get("met_save") or [] if k not in met), *met]
+            record["met_save"] = {**ingame.met_save(record), **json.loads(json.dumps(met))}
         unseen_now = dict(record.get("unseen") or {})
         for row in keep:
             if row in (lost.get("wanted") or {}):
@@ -366,6 +366,7 @@ class Config:
     def load(self):
         # What save() merges onto when another launcher wrote the file since (#1062): the file's bytes as read,
         # and the settings as loaded (after the fixes below: those are not this launcher's changes).
+        self.merged_settings = set()   # the settings saves took over from another launcher's launcher.json (#1062)
         self._disk = _read_bytes(self.path)
         try:
             if self._disk is None:
@@ -567,6 +568,7 @@ class Config:
         # What this launcher holds now, taken from the file: a key of the defaults the file lacks, which
         # _update_in_place kept, is not this launcher's change either, so a later merge leaves the file without it.
         self._base = self._stored()
+        self.merged_settings.update(changed)
         show = getattr(self, "on_settings_merged", None)
         if changed and callable(show):
             show(changed)

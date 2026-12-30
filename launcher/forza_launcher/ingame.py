@@ -680,10 +680,18 @@ def _deciding(cfg, base, mine, rows) -> list:
     return out
 
 
-def _met(record, mine) -> list:
-    """The settings of `mine` whose change already waited when a look met a Save (`met_save`), and still does."""
+def met_save(record) -> dict:
+    """The player's changes that waited when a look met a Save (setting -> the value that waited), from a record of
+    launcher.json: {} when it holds none (or anything else)."""
     met = record.get("met_save")
-    return [k for k in mine if k in met] if isinstance(met, list) else []
+    return met if isinstance(met, dict) else {}
+
+
+def _met(record, mine) -> list:
+    """The settings of `mine` whose change already waited when a look met a Save, and still does. One set to another
+    value since is a change made after that look: newer than the Save it met, so nothing is said of it."""
+    met = met_save(record)
+    return [k for k in mine if k in met and met[k] == mine[k]]
 
 
 def _written_line(cfg, mine, over, file_before) -> str:
@@ -1321,7 +1329,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         record_now["written_launcher"] = {**record_now["written_launcher"],
                                           **{k: base[k] for k in mine if k not in replaced_mine and k in base}}
         if set(met) - set(replaced_mine):
-            record_now["met_save"] = [k for k in met if k not in replaced_mine]
+            record_now["met_save"] = {k: mine[k] for k in met if k not in replaced_mine}
     cfg._graphics_lines = {"written": {k: mine[k] for k in over},
                            "replaced": {k: list(v) for k, v in replaced_mine.items()}}
     if writes:   # newer than the file as it is now (the render rows as one group)

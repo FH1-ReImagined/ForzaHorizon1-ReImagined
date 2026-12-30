@@ -270,14 +270,16 @@ itself is atomic as before). On Windows, a read or the rename that fails because
 open at that instant is tried again for up to 0.2 s; a file that stays unreadable is written whole, as before.
 There is no lock: two saves within the same few milliseconds can still lose one of them. The Settings page's rows show
 a setting the window takes over at once (`Config.on_settings_merged`, `SettingsPage.show_taken_in`), so no row shows a
-value the next start does not run; what is not a row of that page (the Setup page's folders, the Controls page's
+value the next start does not run, and a change made at that moment goes on top of it (`Config.merged_settings`); what is not a row of that page (the Setup page's folders, the Controls page's
 bindings, the Profile and Advanced fields that are no `forza.toml` key) is not redrawn until it is built again.
 
 **A row stores only what the player entered there.** An editable list or a text field says that its editing is over
 whenever it loses the keyboard focus, also when another window comes to the front or the page is rebuilt. The row
 compares the value with the one it last showed or stored (`SettingRow.shown`) and stores it only when it is another one,
 so a value taken in underneath (a Save in the game, another window, a preset) is never undone by a row that still had
-the focus. A rebuild of the page silences the old editors first; the look after the game's exit changes the rows in
+the focus. Code that sets a field and stores it itself (Browse, Find profiles, a take-in) updates that value too, so
+going back to the earlier one is a change again. The two editable lists also listen to `activated`: the entry picked
+before a typed value does not move the list's index. A rebuild of the page silences the old editors first; the look after the game's exit changes the rows in
 place, so a value being typed in another row stays. Tests: `RowsShowTheirSettingTests` in
 `launcher/test_ingame_graphics.py`.
 
@@ -1866,7 +1868,8 @@ Known windows, which the rules can't close without a lock both programs take:
   can tell that the file moved while the change waited, so it says so in the status line when it writes it, at that
   look or a later one ("Your launcher change of Frame rate waited for the in-game graphics settings; it is written now
   (Frame rate 90 over 60). The game saved its settings too: if you changed Frame rate there after that change, set it
-  again in the game."), also when the save at Play, or any other save of the launcher, writes it.
+  again in the game."), also when the save at Play, or any other save of the launcher, writes it. A value set in
+  the launcher after the look that met those Saves is newer than they are, so nothing is said of it.
 - Two launcher windows on one data folder: launcher.json's merge takes the in-game record whole from the window that
   looked at the file last (the newer stamp), with its values of the rows the file holds; only a record of the data
   folder the merged launcher.json names can win. A change still waiting in the other window keeps its value, with

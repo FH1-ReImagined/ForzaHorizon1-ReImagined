@@ -2756,7 +2756,7 @@ class RoundElevenTests(RecordBase):
         os.utime(self.file, ns=(1_700_000_000_000_000_000,) * 2)   # (older than the other window's write)
         with self.lock_writes():
             ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)
-        self.assertEqual(self.cfg.d["graphics_rows"]["met_save"], ["frame_rate"])
+        self.assertEqual(self.cfg.d["graphics_rows"]["met_save"], {"frame_rate": 90})
         other.settings["world_car_detail"] = "ultra"
         first = self.save_notes(other)    # its own change; takes the waiting one over from launcher.json
         self.assertEqual(other.settings["frame_rate"], 90)
@@ -2774,6 +2774,41 @@ class RoundElevenTests(RecordBase):
         self.assertEqual(len(line), 1, notes)
         self.assertNotIn("before", line[0])
         self.assertIn("Performance", line[0])
+
+    def test_a_change_made_after_the_look_that_met_a_save_is_not_said_to_have_waited(self):
+        # 90 waited when a look met the Saves; the player sets 100 since: 100 is written, and no line says it waited.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.wait({"frame_rate": 90})
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60")
+        with self.lock_writes():
+            ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)
+        self.cfg.settings["frame_rate"] = 100
+        self.assertFalse([n for n in self.save_notes() if "waited" in n])
+        self.assertEqual(self.rows()["frame_rate"], "100")
+
+    def test_a_record_of_a_test_build_does_not_stop_the_save(self):
+        # Test builds stored met_save as true, or as a list of names: two windows' merge reads both.
+        for old in (True, ["frame_rate"], None, 3):
+            for whose in ("lost", "won"):
+                with self.subTest(old=old, whose=whose):
+                    self.setUp()
+                    self.game_save(frame_rate="60")
+                    self.take_in()
+                    other = Config(self.cfg.path)
+                    self.wait({"frame_rate": 90})
+                    self.cfg.d["graphics_rows"]["met_save"] = old if whose == "lost" else {"frame_rate": 90}
+                    with self.lock_writes():
+                        self.cfg.save()
+                    self.game_save(frame_rate="60", world_car_detail="ultra")
+                    if whose == "won":
+                        other.d["graphics_rows"]["met_save"] = old
+                    other.settings["window_width"] = 1600
+                    ingame.import_pending(other, lambda _t: None, lambda _m: None)
+                    other.save()
+                    stored = json.loads(self.cfg.path.read_text(encoding="utf-8"))
+                    self.assertEqual((stored["settings"]["frame_rate"], stored["settings"]["window_width"]), (90, 1600))
 
 
 if __name__ == "__main__":

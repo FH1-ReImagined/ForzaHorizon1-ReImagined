@@ -2135,6 +2135,214 @@ class RowsShowTheirSettingTests(unittest.TestCase):
         self.assertTrue(self.rows()["upscaler"].startswith("fsr3_"))
         self.assertNotIn("In game:", InGameWindowSyncTests.note(row))
 
+    def pick_in_list(self, control, index):
+        """The player opens the list and picks an entry there with Enter: Qt sends currentIndexChanged only when the
+        index moves, and activated every time (setCurrentIndex sends no activated)."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        control.showPopup()
+        self.app.processEvents()
+        view = control.view()
+        view.setCurrentIndex(control.model().index(index, control.modelColumn()))
+        QTest.keyClick(view, Qt.Key_Return)
+        self.app.processEvents()
+        self.assertFalse(view.isVisible())
+
+    def type_and_enter(self, control, text):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        control.lineEdit().selectAll()
+        QTest.keyClicks(control.lineEdit(), text)
+        QTest.keyClick(control.lineEdit(), Qt.Key_Return)
+
+    def test_the_entry_picked_before_a_typed_value_can_be_picked_again(self):
+        # Match display, 170 typed, Match display again: the list's index never moved. The launcher is closed at once:
+        # nothing takes the focus away from the row first. `built`: the page is made with the typed value stored.
+        for key, tab, first, typed, stored in (("frame_rate", "Display", 0, "170", 170),
+                                               ("frame_rate", "Display", 60, "170", 170),
+                                               ("resolution", "Graphics", "1080p", "1600x900", "1600x900"),
+                                               ("resolution", "Graphics", "", "1600x900", "1600x900")):
+            for built in (False, True):
+                with self.subTest(key=key, first=first, built=built):
+                    win = self.shown_window(tab, **{key: stored if built else first})
+                    control = self.focus(win, key)
+                    if not built:
+                        self.type_and_enter(control, typed)
+                    self.assertEqual(win.cfg.settings[key], stored)
+                    index = control.findData(first)
+                    self.pick_in_list(control, index)
+                    self.assertEqual(control.currentText(), control.itemText(index))
+                    self.assertEqual(win.cfg.settings[key], first)
+                    win.settings.flush()
+                    self.assertEqual(self.stored()[key], first)
+                    self.done(win)
+
+    def text_field(self, win, placeholder):
+        field = next(e for e in win.settings.category_scroll("Advanced").findChildren(QLineEdit)
+                     if e.placeholderText() == placeholder)
+        return field
+
+    def edit_field(self, field, text):
+        """The player types `text` (or clears the field) and presses Tab."""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        field.setFocus()
+        self.app.processEvents()
+        self.assertTrue(field.hasFocus())
+        field.selectAll()
+        QTest.keyClick(field, Qt.Key_Delete)
+        QTest.keyClicks(field, text)
+        field.clearFocus()
+        self.app.processEvents()
+
+    def test_a_browse_can_be_taken_back(self):
+        # Browse sets the field and stores it: clearing it, or typing the folder from before, is a change again.
+        from PySide6.QtWidgets import QFileDialog, QPushButton
+        for before in ("", "/before"):
+            with self.subTest(before=before):
+                self.cfg.advanced["game_dir"] = before
+                self.cfg.save()
+                win = self.shown_window("Advanced")
+                field = self.text_field(win, "automatic")
+                browse = next(b for b in field.parentWidget().findChildren(QPushButton) if b.text() == "Browse")
+                with patch.object(QFileDialog, "getExistingDirectory", return_value="/picked"):
+                    browse.click()
+                self.assertEqual(win.cfg.advanced["game_dir"], "/picked")
+                self.edit_field(field, before)
+                self.assertEqual(win.cfg.advanced["game_dir"], before)
+                win.settings.rebuild()
+                self.assertEqual(self.text_field(win, "automatic").text(), before)
+                self.done(win)
+                self.cfg = Config(self.cfg.path)
+
+    def test_the_xenia_fields_can_be_taken_back(self):
+        # The same for Browse and Find profiles of the Xenia fields, which store both; and a profile picked in the list.
+        from PySide6.QtWidgets import QFileDialog
+        ids = ["E030000000000001", "E030000000000002"]
+        self.cfg.profile["mode"] = "xenia"
+        self.cfg.save()
+        win = self.shown_window("Profile")
+        page = win.settings
+        with patch.object(QFileDialog, "getExistingDirectory", return_value="/picked"), \
+                patch.object(game, "xenia_candidates", return_value=[]):
+            page._browse_xenia()
+        self.assertEqual(win.cfg.profile["xenia_content"], "/picked")
+        self.edit_field(page.xcontent, "")
+        self.assertEqual(win.cfg.profile["xenia_content"], "")
+        with patch.object(game, "xenia_candidates", return_value=ids[:1]):
+            page._scan_xenia()   # one profile found: filled in and stored
+        self.assertEqual(win.cfg.profile["xenia_xuid"], ids[0])
+        self.edit_field(page.xuid.lineEdit(), "")
+        self.assertEqual(win.cfg.profile["xenia_xuid"], "")
+        with patch.object(game, "xenia_candidates", return_value=ids):
+            page._scan_xenia()
+        page.xuid.setFocus()
+        for index in (1, 0):
+            self.pick_in_list(page.xuid, index)
+            self.assertEqual(win.cfg.profile["xenia_xuid"], ids[index])
+
+    def test_a_row_set_from_code_can_be_taken_back(self):
+        # Every way code sets a row (a take-in, another page's change, a rebuild after a preset or Reset): the player
+        # setting the value from before is a change again.
+        ways = {"taken in": lambda win: (win.cfg.settings.update(frame_rate=90, resolution="1440p"),
+                                         win.settings.show_taken_in(["frame_rate", "resolution"])),
+                "another page": lambda win: win.settings.apply_external({"frame_rate": 90, "resolution": "1440p"}),
+                "rebuilt": lambda win: (win.cfg.settings.update(frame_rate=90, resolution="1440p"),
+                                        win.settings.rebuild())}
+        for name, way in ways.items():
+            for key, tab, typed, wanted in (("frame_rate", "Display", "60", 60),
+                                            ("resolution", "Graphics", "1080p", "1080p")):
+                with self.subTest(way=name, key=key):
+                    win = self.shown_window(tab, frame_rate=60, resolution="1080p")
+                    way(win)
+                    control = self.focus(win, key)
+                    self.type_and_enter(control, typed)
+                    self.assertEqual(win.cfg.settings[key], wanted)
+                    self.done(win)
+
+    def test_a_monitor_change_keeps_a_rate_that_is_not_in_the_list(self):
+        # 170 is stored and runs: the renamed Match display entry is not what the row shows, whoever changed Monitor.
+        for taken_in in (False, True):
+            with self.subTest(taken_in=taken_in):
+                win = self.shown_window(frame_rate=170, monitor=0)
+                control = win.settings.rows["frame_rate"].control
+                with patch("forza_launcher.display.label", return_value="Match display (144 Hz)"):
+                    if taken_in:
+                        win.cfg.settings["monitor"] = 1
+                        win.settings.show_taken_in(["monitor"])
+                    else:
+                        win.settings.set_value("monitor", 1)
+                    self.assertEqual((control.currentText(), win.cfg.settings["frame_rate"]), ("170 fps", 170))
+                    self.assertEqual(control.itemText(0), "Match display (144 Hz)")
+                    self.pick_in_list(control, 0)
+                self.assertEqual((control.currentText(), win.cfg.settings["frame_rate"]),
+                                 ("Match display (144 Hz)", 0))
+                with patch("forza_launcher.display.label", return_value="Match display (75 Hz)"):
+                    win.settings.set_value("monitor", 0)
+                self.assertEqual((control.currentText(), win.cfg.settings["frame_rate"]), ("Match display (75 Hz)", 0))
+                self.done(win)
+
+    def test_a_change_keeps_what_its_own_look_took_over_from_another_window(self):
+        # B's change looks at the in-game file first, and that look's save takes A's newer window width over: B's change
+        # goes on top of it, whether the look applied a Save, applied nothing, or its whole Save is left out.
+        from forza_launcher.ui import settings_page
+        for case in ("same rows", "a Save", "left out"):
+            with self.subTest(case=case):
+                (self.root / ingame.FILENAME).unlink(missing_ok=True)
+                start = dict(frame_rate=60, world_car_detail="console", present_effect="fsr3", fsr3_mode="performance",
+                             forza_antialiasing="game", world_shadow_filter="console")
+                a = self.shown_window("Graphics", window_width=1280, **start)
+                a._import_ingame_graphics()
+                a.cfg.save()
+                b = self.window(Config(self.cfg.path))
+                b._import_ingame_graphics()
+                b.cfg.save()
+                a.settings.rows["window_width"].control.setValue(1600)
+                a.settings.flush()
+                self.assertEqual(b.cfg.settings["window_width"], 1280)
+                key, value = "world_car_detail", "ultra"
+                rows = {}
+                if case == "a Save":
+                    rows = {"world_shadow_filter": "soft"}
+                elif case == "left out":
+                    key, value, rows = "fsr3_mode", "quality", {"upscaler": "off", "anti_aliasing": "game",
+                                                                 "frame_rate": "120"}
+                self.ingame_save(**rows)
+                stat = (self.root / ingame.FILENAME).stat()
+                os.utime(self.root / ingame.FILENAME, ns=(stat.st_mtime_ns + 10 ** 9,) * 2)
+                with patch.object(settings_page.SettingsPage, "_play_refuses", return_value="refused"):
+                    control = b.settings.rows[key].control
+                    control.setCurrentIndex(control.findData(value))
+                self.assertEqual((b.cfg.settings["window_width"], b.cfg.settings[key]), (1600, value))
+                self.assertEqual(b.settings.rows["window_width"].control.value(), 1600)
+                self.assertEqual("left out the whole Save" in b.footer.text(), case == "left out", b.footer.text())
+                self.assertNotIn("Window width", b.footer.text())
+                b.settings.flush()
+                self.app.processEvents()
+                stored = self.stored()
+                self.assertEqual((stored["window_width"], stored[key]), (1600, value))
+                self.assertEqual((stored["frame_rate"], stored["world_shadow_filter"]),
+                                 (60, "soft" if case == "a Save" else "console"))
+                self.done(a)
+                self.done(b)
+
+    def test_another_windows_setting_that_turns_the_row_off_leaves_no_save_out(self):
+        # A turned Ultrawide gameplay on, which controls Render scale; B still shows that row on and changes it while a
+        # Save of Shadow softness waits. The Save has no part in that: it stays, and so does A's change.
+        start = dict(world_shadow_filter="console", present_effect="bilinear", forza_antialiasing="game",
+                     resolution_scale=1, forza_ultrawide=False, gpu_backend="vulkan")
+        a = self.shown_window("Graphics", **start)
+        a._import_ingame_graphics()
+        a.cfg.save()
+        b = self.window(Config(self.cfg.path))
+        a.settings.set_value("forza_ultrawide", True)
+        a.settings.flush()
+        self.ingame_save(world_shadow_filter="soft")
+        b.settings.rows["resolution_scale"].control.setValue(2)
+        self.assertEqual({k: b.cfg.settings[k] for k in ("forza_ultrawide", "world_shadow_filter", "resolution_scale")},
+                         {"forza_ultrawide": True, "world_shadow_filter": "soft", "resolution_scale": 2})
+        self.assertNotIn("left out", b.footer.text())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -976,7 +976,8 @@ class WalkTests(unittest.TestCase):
                       "fallback": 2}
     # What invariant 8 must have checked in every walk of CI's starts (else it holds of nothing).
     CALLED = {("written", "frame_rate"), ("written", "resolution"), ("replaced", "resolution"),
-              ("replaced", "frame_rate")}
+              ("replaced", "frame_rate"), ("written", "fsr3_output_resolution"),
+              ("written", "forza_antialiasing")}
 
     def world(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
