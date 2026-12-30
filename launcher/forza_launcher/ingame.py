@@ -666,6 +666,40 @@ def _carried(record) -> dict:
     return {k: record[k] for k in ("look_failed", "unseen", "observed", "held_launcher") if k in record}
 
 
+def _deciding(cfg, base, mine, rows) -> list:
+    """The settings of `mine` (setting -> the player's value) that decide what a file row of `rows` holds: put back to
+    its value in `base` (the launcher's when its rows last reached the file), the row would hold another value. An
+    output setting of another mode, FSR 3's quality with Upscaling Off, FSR Native AA at 720p decide none."""
+    dlss_ok = _dlss_ok(cfg)
+    wanted = file_rows(cfg.settings, dlss_ok)
+    out = []
+    for key in mine:
+        before = file_rows({**cfg.settings, key: base.get(key)}, dlss_ok)
+        if any(before[row] != wanted[row] for row in rows):
+            out.append(key)
+    return out
+
+
+def _met(record, mine) -> list:
+    """The settings of `mine` whose change already waited when a look met a Save (`met_save`), and still does."""
+    met = record.get("met_save")
+    return [k for k in mine if k in met] if isinstance(met, list) else []
+
+
+def _written_line(cfg, mine, over, file_before) -> str:
+    """The status line for the player's waiting changes `over` (settings of `mine`) that went into a file the game had
+    saved since they were made or before."""
+    names = ", ".join(dict.fromkeys(_key_label(k) for k in over))
+
+    def was(row):
+        return _value_label(row, file_before[row]) if row in file_before else "not set"
+
+    items = ", ".join(f"{_key_label(k)} {_setting_label(k, mine[k])} over {was(_row_of_key(k))}" for k in over)
+    return (f"Your launcher change of {names} waited for the in-game graphics settings; it is written now ({items}). "
+            f"The game saved its settings too: if you changed {names} there after that change, set it again in the "
+            "game.")
+
+
 def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=False):
     """The record after a write of `changed` (`merged`: the rows the launcher wrote)."""
     if result == "ok":
@@ -685,7 +719,8 @@ def _after_write(cfg, record, now, changed, result, stamp, merged=None, reset=Fa
         since = _since_failed_look(record, now)   # the rows the launcher changed after a look that failed
         cfg.d["graphics_rows"] = record = {**_keep_pending(now, set(changed), seen),
                                            **{k: record[k] for k in ("stamp", "file", "held", "unseen",
-                                                                     "look_failed", "observed", "written_launcher")
+                                                                     "look_failed", "observed", "written_launcher",
+                                                                     "met_save")
                                               if k in record}}
         # The change waits. It is newer than what the file held for its rows: the file as last looked at (a lock,
         # the file unreadable now), or a Save there before the look that could not read it. The next look keeps it
@@ -791,6 +826,17 @@ def record_changes(cfg, warn=None, report=None) -> set:
     _after_write(cfg, record, now, changed, result, new_stamp, merged, reset)
     if result == "ok" and new_stamp is not None:
         cfg.d["last_graphics_import"] = new_stamp
+    if result == "ok":
+        # A change that already waited when a look met a Save goes in with this save: said as that look would have
+        # said it (a row back at the file's own value changed nothing).
+        base = record.get("written_launcher") if isinstance(record.get("written_launcher"), dict) else {}
+        before = record.get("file") or {}
+        mine = {k: now["launcher"][k] for k in base if k in now["launcher"] and base[k] != now["launcher"][k]}
+        over = _deciding(cfg, base, {k: mine[k] for k in _met(record, mine)},
+                         [row for row in changed if changed[row] != before.get(row)])
+        cfg._graphics_lines = {"written": {k: mine[k] for k in over}, "replaced": {}}
+        if over and report is not None:
+            report.update(looked=True, notes=[[_written_line(cfg, mine, over, before), False]])
     if result == "behind":
         # A Save landed since the last look (the game saved while this change was made): looked at now, as the next
         # look would. It takes that Save in (a Save of the same row made while the change was made is newer) and
@@ -1255,7 +1301,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     moved_on = (not _same_copy(stamp, looked)) if "moved_from" in record else stamp != looked
     # The file moved while a change of the player's waited, and that change still goes in over it (the Saves may
     # have changed its row away and back, a known window): said when it is written, also at a later look.
-    met = (raw is not None and moved_on and looked != UNKNOWN and not older_launcher) or bool(record.get("met_save"))
+    met = list(mine) if raw is not None and moved_on and looked != UNKNOWN and not older_launcher else _met(record, mine)
     base_rows = file_rows_now   # what a waiting change has to replace
     if tried:
         result, new_stamp, merged = write_rows(cfg, {k: v for k, (v, _r) in writes.items()}, warn, expected=stamp)
@@ -1265,9 +1311,8 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         if result == "ok":
             file_stamp = new_stamp if new_stamp is not None else "written"
             file_rows_now = {k: v for k, v in (merged or {}).items() if k in ROWS}
-            if met:
-                over = [k for k in mine if k not in replaced_mine and
-                        any(k in _sources_of(row) for row in writes)]
+            over = _deciding(cfg, base, {k: mine[k] for k in met if k not in replaced_mine},
+                             [row for row, (v, _r) in writes.items() if v != file_before.get(row)]) if met else []
             writes = {}
     else:
         writes = {}   # before the welcome's answer the launcher's values are not changes of the rows (#1122)
@@ -1275,8 +1320,8 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
     if writes and isinstance(base, dict):   # (still waiting: its settings keep the values they differ from)
         record_now["written_launcher"] = {**record_now["written_launcher"],
                                           **{k: base[k] for k in mine if k not in replaced_mine and k in base}}
-        if met and set(mine) - set(replaced_mine):
-            record_now["met_save"] = True
+        if set(met) - set(replaced_mine):
+            record_now["met_save"] = [k for k in met if k not in replaced_mine]
     cfg._graphics_lines = {"written": {k: mine[k] for k in over},
                            "replaced": {k: list(v) for k, v in replaced_mine.items()}}
     if writes:   # newer than the file as it is now (the render rows as one group)
@@ -1308,12 +1353,7 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
 
     def say_written():
         if over:
-            names = ", ".join(dict.fromkeys(_key_label(k) for k in over))
-            items = ", ".join(f"{_key_label(k)} {_setting_label(k, mine[k])} over "
-                              f"{_value_label(_row_of_key(k), file_before[_row_of_key(k)]) if _row_of_key(k) in file_before else 'not set'}"
-                              for k in over)
-            safe_log(f"Your launcher change of {names} waited for the in-game graphics settings; it is written now "
-                     f"({items}). The game saved them too: if you changed {names} in the game, set it again there.")
+            safe_log(_written_line(cfg, mine, over, file_before))
 
     if not new_file:
         say_written()   # (a change that waited over a Save seen at an earlier look, written now)
@@ -1336,9 +1376,8 @@ def _take_in(cfg, record, raw, stamp, values, older_launcher, warn, safe_log, st
         rows_ = {row for row in ROWS if row in news and row not in held} | (
             {"output"} if set(taken) & {"resolution", "fsr3_output_resolution", "fh1_output_resolution"} else set())
         saved = ", ".join(SCREEN_NAMES.get(row, _row_label(row)) for row in ROWS if row in rows_)
-        safe_log(f"Your launcher change of {yours} did not reach the in-game graphics settings before the game saved "
-                 f"them, and the game's Save ({saved}) set {now_}, which the launcher shows now. Set it again to keep "
-                 "your change.")
+        safe_log(f"Your launcher change of {yours} is not in the in-game graphics settings: the game saved them too, "
+                 f"and that Save ({saved}) set {now_}, which the launcher shows now. Set it again to keep your change.")
     say_written()
     replaced = {row: who for row, who in replaced.items() if row in missed and missed[row] != file_before.get(row)}
     if replaced:

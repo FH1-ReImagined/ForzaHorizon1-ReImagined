@@ -191,6 +191,7 @@ class World:
         self.look_read = False
         self.unlooked = False     # the file was deleted by hand since the launcher's last look
         self.player = {}          # setting -> the player's latest launcher value of it (invariant 8)
+        self.called = set()       # ("written" or "replaced", setting) of every line invariant 8 checked
         self.observed = {}        # the file as a refused write of the launcher read it back since its last look
         self.known_all = None
 
@@ -671,7 +672,7 @@ class Walk:
         w = self
         world = self.w
         real_replace, real_read, real_write_rows = os.replace, ingame._read_pending, ingame.write_rows
-        real_import = ingame.import_pending
+        real_import, real_record_changes = ingame.import_pending, ingame.record_changes
 
         def replace(src, dst):
             if Path(dst).name == ingame.FILENAME:
@@ -749,6 +750,15 @@ class Walk:
                 if world.look_read:
                     world.unlooked = False
 
+        def record_changes(cfg, *args, **kwargs):
+            """A save that writes a waiting change says so too, as a look does."""
+            if getattr(cfg, "_graphics_looking", False):
+                return real_record_changes(cfg, *args, **kwargs)   # a look's own save: that look's lines stand
+            cfg._graphics_lines = {}
+            out = real_record_changes(cfg, *args, **kwargs)
+            w.check_eight(cfg)
+            return out
+
         def save_car_now():
             world.save_car()
 
@@ -756,6 +766,7 @@ class Walk:
         return [patch("os.replace", new=replace), patch.object(ingame, "_read_pending", new=read),
                 patch.object(ingame, "write_rows", new=write_rows),
                 patch.object(ingame, "import_pending", new=import_pending),
+                patch.object(ingame, "record_changes", new=record_changes),
                 patch.object(display, "screen_rates", new=lambda *_a, **_k: [60.0])]
 
     def problem(self, text):
@@ -776,26 +787,59 @@ class Walk:
                 self.problem(f"2: wrote {key}={new.get(key)!r}, the launcher has {wanted.get(key)!r}")
 
     def check_eight(self, cfg):
-        """Invariant 8, at each look: what its status line calls written or replaced (the launcher's report of it)."""
+        """Invariant 8, at each look and save: what its status line calls written or replaced (the launcher's report of
+        it). A setting called written decides a row of the file in the launcher's mode, and that row holds it."""
         lines = getattr(cfg, "_graphics_lines", None) or {}
+        if not lines:
+            return
         rows = read_rows(Path(cfg.data_home()) / ingame.FILENAME)
-        fsr3 = cfg.settings.get("present_effect") == "fsr3"
+        self.w.called |= {(kind, key) for kind, keys in lines.items() for key in keys}
         for key, value in (lines.get("written") or {}).items():
             if key not in self.w.player or self.w.player[key] != value or cfg.settings.get(key) != value:
                 self.problem(f"8: the line calls {key}={value!r} written, the player's is "
                              f"{self.w.player.get(key)!r} and the launcher shows {cfg.settings.get(key)!r}")
-            row = {"resolution": None if fsr3 else "output", "fsr3_output_resolution": "output" if fsr3 else None
-                   }.get(key, key if key in ("frame_rate", "world_car_detail", "world_shadow_filter") else None)
-            held_value = value if row == "output" else str(value)
-            if row == "output" and value not in RENDER_VALUES["output"] or \
-                    row and row != "output" and not valid_at_start(row, held_value):
-                held_value = None   # a value the file can't hold: written as the row removed
-            if row and rows.get(row) != held_value:
-                self.problem(f"8: the line calls {key}={value!r} written, the file holds {row}={rows.get(row)!r}")
+            row, held_value = self.decided(cfg.settings, key, value)
+            if row is None:
+                self.problem(f"8: the line calls {key}={value!r} written, which decides no row in the launcher's mode")
+            elif rows.get(row) != held_value:
+                self.problem(f"8: the line calls {key}={value!r} written, the file holds {row}={rows.get(row)!r}, "
+                             f"not {held_value!r}")
         for key, (yours, now) in (lines.get("replaced") or {}).items():
             if self.w.player.get(key) != yours or cfg.settings.get(key) == yours:
                 self.problem(f"8: the line calls the player's {key}={yours!r} replaced, the player's is "
                              f"{self.w.player.get(key)!r} and the launcher shows {cfg.settings.get(key)!r}")
+
+    @staticmethod
+    def decided(settings, key, value):
+        """(the file row the launcher setting `key` decides with the launcher's `settings`, what the row holds for
+        `value`; None: a value the file can't hold, the row removed); (None, None) when it decides none: the walk's own
+        reading of docs/launcher.md's rows (no DLSS: the walk's card runs none)."""
+        fsr3 = settings.get("present_effect") == "fsr3"
+        output = settings.get("fsr3_output_resolution" if fsr3 else "resolution")
+        removed = output not in RENDER_VALUES["output"]   # Default: all four render rows go
+        if key in ("resolution", "fsr3_output_resolution"):
+            if fsr3 != (key == "fsr3_output_resolution"):
+                return None, None   # an output setting of the other mode
+            return "output", None if removed else value
+        if key == "present_effect":
+            smaa_dropped = settings.get("forza_antialiasing") == "smaa" and settings.get("resolution_scale") not in (
+                1, 2, 3)
+            return "upscaler", (None if removed else "fsr3_" + settings["fsr3_mode"] if fsr3 else
+                                None if smaa_dropped else "off")
+        if key == "fsr3_mode":
+            return ("upscaler", "fsr3_" + value) if fsr3 else (None, None)
+        if key == "forza_antialiasing":
+            if fsr3 or removed or (value == "fsr3_native" and output == "720p"):
+                return None, None
+            return "anti_aliasing", None if value == "smaa" and settings.get("resolution_scale") not in (1, 2, 3) \
+                else value
+        if key == "resolution_scale":
+            return ("resolution_scale", None if value not in (1, 2, 3) else str(value)) if not removed else (None, None)
+        if key in ingame.LAUNCHER_ROWS:
+            text = _text(value)
+            valid = valid_at_start(key, text) if key == "frame_rate" or key in VALID_AT_START else True
+            return key, text if valid else None
+        return None, None
 
     def check_seven(self, cfg, before, rows_then, known):
         """Invariant 7, at each look: a setting the look changed comes from a row the file holds otherwise than when
@@ -925,10 +969,14 @@ class WalkTests(unittest.TestCase):
                  "update", "g-car", "g-fr60", "g-scale", "g-smaa", "g-fsr1", "fsr3out", "lock", "i-write",
                  "i-replace", "i-read",
                  "i-between", "damage", "delete")
-    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away", "FSR 3 on",
-                 "fallback")
+    CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away", "waiting, outputs",
+                 "waiting, met a Save", "FSR 3 on", "fallback")
     # (the Save back, then a writer: enough for that known window; a Save of one row, then a look or a move)
-    CI_START_DEPTH = {"waiting, Saved away": 2, "FSR 3 on": 2, "fallback": 2}
+    CI_START_DEPTH = {"waiting, Saved away": 2, "waiting, outputs": 2, "waiting, met a Save": 2, "FSR 3 on": 2,
+                      "fallback": 2}
+    # What invariant 8 must have checked in every walk of CI's starts (else it holds of nothing).
+    CALLED = {("written", "frame_rate"), ("written", "resolution"), ("replaced", "resolution"),
+              ("replaced", "frame_rate")}
 
     def world(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -965,6 +1013,24 @@ class WalkTests(unittest.TestCase):
         out.append(("waiting", w.snapshot()))
         w.game_save({"frame_rate": "120"})   # a Save away from the value the waiting change has to replace
         out.append(("waiting, Saved away", w.snapshot()))
+        # Several render settings waiting, one of them (FSR 3's output with Upscaling Off) in no row: the next Save and a
+        # look, or a look that met a Save while the file was still locked and then any save (invariant 8's lines).
+        w.restore(out[0][1])
+        w.game_save({"frame_rate": "60", "output": "1440p", "upscaler": "off", "anti_aliasing": "game"},
+                    changed_only=False)
+        w.look()
+        events["lock"]()
+        w.launcher(lambda cfg: cfg.settings.update(frame_rate=90, resolution="1080p", fsr3_output_resolution="1080p",
+                                                   fsr3_mode="balanced"))
+        locked = w.snapshot()
+        events["lock"]()
+        out.append(("waiting, outputs", w.snapshot()))
+        w.restore(locked)
+        w.game_save({"frame_rate": "120"})   # (away from what the waiting change replaces, and back: rule 6's line)
+        w.game_save({"frame_rate": "60"})
+        w.look()
+        events["lock"]()
+        out.append(("waiting, met a Save", w.snapshot()))
         # Rows the launcher wrote that are not one setting taken back: FSR 3 on with a Resolution preset (1440p)
         # other than its output (4K), so Output is FSR 3's; FSR Native AA at 720p, where Play runs (and the file
         # holds) the game's own anti-aliasing instead.
@@ -1021,6 +1087,7 @@ class WalkTests(unittest.TestCase):
                     if level + 1 < min(depth, shallow.get(start, depth)):   # the last level: no snapshot to keep
                         nxt.append((start, (*path, name), w.snapshot()))
             frontier = nxt
+        self.called = w.called
         self.stats = (depth, len(names), steps, len(seen), time.monotonic() - began)
         return found
 
@@ -1035,6 +1102,7 @@ class WalkTests(unittest.TestCase):
         if os.environ.get("FORZA_WALK_STATS"):
             print("\nwalk: depth %d, %d events, %d steps, %d states, %.1f s" % self.stats, file=sys.stderr)
         self.assertFalse(found, "\n" + self.report(found))
+        self.assertLessEqual(self.CALLED, self.called)
 
     def test_every_event_once_and_twice(self):
         found = self.walk(2, list(Walk(None, self).events_names()))

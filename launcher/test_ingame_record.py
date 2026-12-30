@@ -1610,7 +1610,7 @@ class RoundSixTests(RecordBase):
         text, error = line[-1]
         self.assertIn("Your launcher change of Frame rate waited", text)
         self.assertIn("Frame rate 90 over 60", text)   # what was written over what
-        self.assertIn("set it again there", text)
+        self.assertIn("set it again in the game", text)
         self.assertFalse(error)
         self.assertIn(("", False), line)               # the warning ended before the note, so it stays
         self.assert_agree()
@@ -2462,7 +2462,7 @@ class RoundNineTests(RecordBase):
         self.assertEqual((self.cfg.settings["resolution"], self.cfg.settings["forza_antialiasing"]), ("1080p", "smaa"))
         self.assertEqual(self.rows()["output"], "1080p")
         self.assertFalse([n for n in notes if "is written now" in n], notes)
-        line = [n for n in notes if "did not reach the in-game graphics settings before the game saved them" in n]
+        line = [n for n in notes if "is not in the in-game graphics settings: the game saved them too" in n]
         self.assertEqual(len(line), 1, notes)
         self.assertIn("Resolution preset (1440p)", line[0])
         self.assertIn("Anti-aliasing", line[0])
@@ -2484,7 +2484,7 @@ class RoundNineTests(RecordBase):
         self.assertEqual((self.cfg.settings["fsr3_mode"], self.cfg.settings["fsr3_output_resolution"],
                           self.cfg.settings["resolution"]), ("performance", "1440p", "1080p"))
         self.assertFalse([n for n in notes if "is written now" in n], notes)
-        line = [n for n in notes if "did not reach the in-game graphics settings before the game saved them" in n]
+        line = [n for n in notes if "is not in the in-game graphics settings: the game saved them too" in n]
         self.assertEqual(len(line), 1, notes)
         self.assertIn("FSR 3 output resolution", line[0])
         self.assertNotIn("Resolution preset", line[0])
@@ -2537,7 +2537,7 @@ class RoundTenTests(RecordBase):
         self.cfg.save()
 
     def replaced(self, notes):
-        return [n for n in notes if "did not reach the in-game graphics settings before the game saved them" in n]
+        return [n for n in notes if "is not in the in-game graphics settings: the game saved them too" in n]
 
     def test_turning_fsr3_off_replaced_by_a_save_names_no_preset_change(self):
         # FSR 3 Quality at FSR 3 output 1440p, Resolution preset 4K from before; FSR 3 turned off in the launcher while
@@ -2655,8 +2655,8 @@ class RoundTenTests(RecordBase):
 
     def test_a_waiting_output_change_wins_at_a_card_swap(self):
         # DLSS saved on an AMD card: all four rows held. Resolution preset 1440p set with the file locked. Then an
-        # NVIDIA card without RTX (only the pair held): the waiting preset is newer than the old Save's Output, so it
-        # stays and goes into the file; the old Save's MSAA scene resolution, which runs now, is taken in.
+        # NVIDIA card without RTX (only the pair held): the waiting preset is newer than the old Save's render rows (a
+        # group), so it stays and goes into the file, and that Save's MSAA scene resolution is not taken in either.
         with patch.dict(schema.BY_KEY, {"fh1_upscaler": schema.BY_KEY["resolution"]}), \
                 patch.object(ingame.dlss, "supported", return_value=False):
             self.cfg.gpu["vendor"] = "amd"
@@ -2667,8 +2667,113 @@ class RoundTenTests(RecordBase):
             self.cfg.gpu["vendor"] = "nvidia"
             self.take_in(quiet=True)
             self.assertEqual((self.cfg.settings["resolution"], self.rows()["output"]), ("1440p", "1440p"))
-            # (the waiting change of the group is newer than the old Save for all four rows: Render scale stays)
             self.assertEqual(self.cfg.settings["resolution_scale"], 1)
+
+
+
+class RoundElevenTests(RecordBase):
+    """The line of a waiting change that went in: it names only settings that decide a row it wrote, and it comes
+    whichever look or save writes the change."""
+
+    lock_writes, wait, look, start_at, replaced = (RoundEightTests.lock_writes, RoundTenTests.wait, RoundTenTests.look,
+                                                   RoundTenTests.start_at, RoundTenTests.replaced)
+
+    def save_notes(self, cfg=None):
+        """A save of the window, with what it says for the status line."""
+        notes = []
+        cfg = cfg or self.cfg
+        cfg.on_graphics_taken_in = lambda _keys, said=(): notes.extend(text for text, _error in said)
+        cfg.save()
+        return notes
+
+    def written(self, notes):
+        lines = [n for n in notes if "is written now" in n]
+        self.assertEqual(len(lines), 1, notes)
+        return lines[0]
+
+    def test_only_settings_that_decide_a_written_row_are_said_written(self):
+        # Several changes wait; the game saves another row; the look writes them. A setting of a mode that does not run
+        # is in no row, so nothing of it is written.
+        for start, change, named, not_named in (
+                ({"present_effect": "bilinear"}, {"resolution": "1440p", "fsr3_output_resolution": "4k"},
+                 "Resolution preset", "FSR 3 output"),
+                ({"present_effect": "bilinear"}, {"forza_antialiasing": "smaa", "fsr3_mode": "balanced"},
+                 "Anti-aliasing", "FSR 3 q"),
+                ({"present_effect": "fsr3"}, {"fsr3_output_resolution": "4k", "resolution": "1440p"},
+                 "FSR 3 output", "Resolution preset"),
+                ({"present_effect": "bilinear", "resolution": "720p"},
+                 {"frame_rate": 90, "forza_antialiasing": "fsr3_native", "resolution_scale": 2}, "Frame rate",
+                 "Anti-aliasing")):
+            with self.subTest(**change):
+                self.setUp()
+                self.start_at(**{"resolution": "1080p", "resolution_scale": 1, "fsr3_mode": "quality",
+                                 "fsr3_output_resolution": "1440p", "forza_antialiasing": "game", **start})
+                self.wait(change)
+                self.game_save(world_car_detail="ultra")
+                line = self.written(self.look())
+                self.assertIn(named, line)
+                self.assertNotIn(not_named, line)
+                self.assert_agree()
+
+    def test_a_save_that_writes_a_change_that_met_a_save_says_so(self):
+        # Frame rate 90 waits; the game Saves 120, then 60; a look while the file is still locked meets those Saves.
+        # Then a save, not a look, writes 90: it says so once, also when one more save was refused before it, and names
+        # no change made after that look.
+        for refused in (0, 1):
+            with self.subTest(refused=refused):
+                self.setUp()
+                self.game_save(frame_rate="60")
+                self.take_in()
+                self.wait({"frame_rate": 90})
+                self.game_save(frame_rate="120")
+                self.game_save(frame_rate="60")
+                with self.lock_writes():
+                    ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)
+                    for _ in range(refused):
+                        self.assertFalse([n for n in self.save_notes() if "is written now" in n])
+                self.cfg.settings["world_car_detail"] = "ultra"
+                line = self.written(self.save_notes())
+                self.assertIn("(Frame rate 90 over 60)", line)
+                self.assertNotIn("Car detail", line)
+                self.assertEqual((self.rows()["frame_rate"], self.rows()["world_car_detail"]), ("90", "ultra"))
+                self.assertFalse([n for n in self.save_notes() if "is written now" in n])
+
+    def test_a_save_that_writes_a_change_no_save_met_says_nothing(self):
+        self.game_save(frame_rate="60")
+        self.take_in()
+        self.wait({"frame_rate": 90})
+        self.assertFalse(self.save_notes())
+        self.assertEqual(self.rows()["frame_rate"], "90")
+
+    def test_another_window_that_writes_a_change_that_met_a_save_says_so(self):
+        # The waiting change goes to the other window with launcher.json's merge, and so does what a look met.
+        self.game_save(frame_rate="60")
+        self.take_in()
+        other = Config(self.cfg.path)
+        self.wait({"frame_rate": 90})
+        self.game_save(frame_rate="120")
+        self.game_save(frame_rate="60")
+        os.utime(self.file, ns=(1_700_000_000_000_000_000,) * 2)   # (older than the other window's write)
+        with self.lock_writes():
+            ingame.import_pending(self.cfg, lambda _t: None, lambda _m: None)
+        self.assertEqual(self.cfg.d["graphics_rows"]["met_save"], ["frame_rate"])
+        other.settings["world_car_detail"] = "ultra"
+        first = self.save_notes(other)    # its own change; takes the waiting one over from launcher.json
+        self.assertEqual(other.settings["frame_rate"], 90)
+        self.assertFalse([n for n in first if "Frame rate" in n], first)
+        self.assertIn("(Frame rate 90 over 60)", self.written(self.save_notes(other)))
+        self.assertEqual(self.rows()["frame_rate"], "90")
+
+    def test_the_lines_claim_no_order_they_cannot_know(self):
+        # The Save was in the file before the change was made (the save finds it): neither line says otherwise.
+        self.start_at(present_effect="fsr3", fsr3_mode="quality", resolution="1080p", fsr3_output_resolution="1440p")
+        self.game_save(output="1440p", upscaler="fsr3_performance", anti_aliasing="integrated")
+        self.cfg.settings["fsr3_mode"] = "balanced"
+        notes = self.save_notes()
+        line = self.replaced(notes)
+        self.assertEqual(len(line), 1, notes)
+        self.assertNotIn("before", line[0])
+        self.assertIn("Performance", line[0])
 
 
 if __name__ == "__main__":
