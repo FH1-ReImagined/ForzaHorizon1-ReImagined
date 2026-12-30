@@ -192,11 +192,11 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # and 1260 (ReIGlue #94): macOS only, the Saving Content backdrop (no change elsewhere).
 # and 1810 (ReIGlue #147, not merged: this pin is for a test build only): Windows, host files whose path
 # is longer than 259 characters open (#1283).
-# The pin is ReIGlue #147's head 8748ab3c (1810 on ReIGlue main 43d3388).
+# The pin is ReIGlue #147's head 17d11d0c (1810 on ReIGlue main 43d3388).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=8748ab3cff56a4e714f382e5508b2cfdff9a8b9b  # ReIGlue #147's head on ReIGlue main 43d3388 (79ee134 + 1630): main's series + 1810 (#147, test build)
+REIGLUE_COMMIT=17d11d0ce539aba10ebf5a203fea24ac4c7c4e0e  # ReIGlue #147's head on ReIGlue main 43d3388 (79ee134 + 1630): main's series + 1810 (#147, test build)
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"
