@@ -28,7 +28,7 @@ class TuningPlayTests(unittest.TestCase):
         self.cfg.d["game_root"] = str(self.root)
         (self.root / "default.xex").touch()
         self.install = game.GameInstall(self.root, self.root / game.EXE)
-        self.window = mock.Mock(_crash_probe=None, _dlss_task=None, saves=None)
+        self.window = mock.Mock(_crash_probe=None, _dlss_task=None, saves=None, setup=None)
         self.window.running.return_value = False
         self.page = PlayPage(self.cfg, self.window)
         self.addCleanup(self.close_page)

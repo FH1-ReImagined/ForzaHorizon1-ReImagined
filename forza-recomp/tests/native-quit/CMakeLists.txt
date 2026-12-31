@@ -13,3 +13,15 @@ else()
 endif()
 enable_testing()
 add_test(NAME native_quit_adapter COMMAND native_quit_test)
+
+# The game's own fatal stop exits the process. Check both hook entry points in children.
+foreach(update IN ITEMS 0 4)
+    set(probe fatal_error_tu${update})
+    add_executable(${probe} fatal_error_test.cpp ../../src/hooks/fatal_error.cpp)
+    target_compile_features(${probe} PRIVATE cxx_std_23)
+    target_include_directories(${probe} PRIVATE ../../src)
+    target_compile_definitions(${probe} PRIVATE FORZA_TITLE_UPDATE=${update})
+    target_link_libraries(${probe} PRIVATE rex::runtime)
+    add_test(NAME ${probe} COMMAND ${CMAKE_COMMAND} -DPROBE=$<TARGET_FILE:${probe}>
+        -DUPDATE=${update} -P "${CMAKE_CURRENT_SOURCE_DIR}/check_fatal_error.cmake")
+endforeach()

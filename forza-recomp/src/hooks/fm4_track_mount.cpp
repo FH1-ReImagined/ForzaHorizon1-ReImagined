@@ -28,6 +28,7 @@
 // (a variable set to 0 turns its switch off), and the lap timer (fm4_lap_timer.cpp) times it from its lap.txt.
 // FORZA_TRACK_DIAG (fm4_track.cpp's diagnostics) is left as it is: off unless a developer sets it.
 #include "fm4_track_mount.h"
+#include "fm4_file_table.h"
 #include "fm4_lap_timer.h"
 
 #include "../platform/mod_archive.h"
@@ -35,6 +36,7 @@
 #include <rex/cvar.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/entry.h>
+#include <rex/filesystem/file.h>
 #include <rex/filesystem/vfs.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
@@ -47,6 +49,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <span>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -224,6 +227,29 @@ void Install(rex::filesystem::VirtualFileSystem* vfs) {
   // of the circuit keeps them
   if (!std::getenv("FORZA_FM4_LAP"))
     forza::fm4_lap::Configure(dir / "lap.txt", dir.parent_path() / "laps" / (key + ".jsonl"));
+}
+
+bool ConvertedCircuitAsksFor(rex::filesystem::VirtualFileSystem* vfs, uint32_t files) {
+  auto* tracks = vfs ? vfs->ResolvePath("game:\\media\\tracks") : nullptr;
+  if (!tracks) return false;
+  for (const auto& track : tracks->children()) {
+    if (!track->GetChild("fm4_stream_blocks.txt")) continue;  // the converter's marker
+    for (const auto& ribbon : track->children()) {
+      for (const auto& entry : ribbon->children()) {
+        std::string name = entry->name();
+        for (auto& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (name.size() < 4 || name.compare(name.size() - 4, 4, ".pvs") != 0) continue;
+        rex::filesystem::File* file = nullptr;
+        if (entry->Open(rex::filesystem::FileAccess::kFileReadData, &file) != 0 || !file) continue;
+        uint8_t head[forza::fm4_track::kPvsHead] = {};
+        size_t read = 0;
+        file->ReadSync(std::span(head), 0, &read);
+        file->Destroy();
+        if (forza::fm4_track::PvsFileCount(head, read) == files) return true;
+      }
+    }
+  }
+  return false;
 }
 
 }  // namespace forza::fm4_mount

@@ -293,7 +293,8 @@ class VrStartInGameSaveTest(unittest.TestCase):
         self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 1))
         self.assertEqual(self.cfg.settings["anisotropic_override"], 4)
-        self.assertFalse(self.pending.exists())
+        from test_ingame_graphics import assert_file_agrees
+        assert_file_agrees(self, self.cfg)
         saved = config.Config(self.cfg.path)
         self.assertEqual((saved.settings["frame_rate"], saved.settings["anisotropic_override"]), (60, 4))
         self.assertEqual(saved.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})
@@ -348,7 +349,7 @@ class VrStartInGameSaveTest(unittest.TestCase):
         # The saver's own values (its forza.toml) are in the record too, for the rows VR does not set.
         self.cfg.d["vr"]["applied"] = {"frame_rate": 72}
         self.ingame_save(frame_rate="72", resolution_scale="1")
-        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))   # nothing of it is the player's
         self.assertEqual((self.cfg.settings["frame_rate"], self.cfg.settings["resolution_scale"]), (60, 3))
 
     def test_forget_applied_keeps_the_record_while_the_save_waits(self):
@@ -357,7 +358,7 @@ class VrStartInGameSaveTest(unittest.TestCase):
         self.ingame_save(frame_rate="72")
         self.assertFalse(vr.forget_applied(self.cfg))   # not taken in yet: its import needs the record
         self.assertEqual(self.cfg.d["vr"]["applied"], {"frame_rate": 72, "resolution_scale": 2})
-        self.assertTrue(ingame.import_pending(self.cfg, lambda _: None))
+        self.assertFalse(ingame.import_pending(self.cfg, lambda _: None))   # taken in: VR's 72 applies nothing
         self.assertTrue(vr.forget_applied(self.cfg))
         self.assertIsNone(config.Config(self.cfg.path).d["vr"]["applied"])
         self.assertFalse(vr.forget_applied(self.cfg))   # nothing to forget

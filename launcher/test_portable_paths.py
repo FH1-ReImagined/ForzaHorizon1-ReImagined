@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import builder, cli, config, datafolder, game, linux_update, paths, saves, updater  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRegularExpression, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog,
+from PySide6.QtWidgets import (QAbstractSlider, QAbstractSpinBox, QCheckBox, QComboBox, QFileDialog,
                                QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
                                QMessageBox, QPushButton, QRadioButton, QScrollArea, QSlider, QStackedWidget,
                                QToolButton, QToolTip, QVBoxLayout, QWidget)
@@ -35,6 +35,8 @@ class Combo(_Wheelless, QComboBox):
         super().__init__()
         self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.setMinimumContentsLength(18)
+        # Enter in an editable one is the typed text (editingFinished), not a new item of the list, whose data is None
+        self.setInsertPolicy(QComboBox.NoInsert)
 
 
 class Spin(_Wheelless, SpinBox):
@@ -161,6 +163,27 @@ class HudSlider(QWidget):
         self.slider.setValue(int(value))
 
 
+def on_edited(edits, read, store, shown):
+    """Call store() when the player finished editing one of the line `edits` and read() gives another value than they
+    last showed or stored (`shown`: that value now). editingFinished also comes when a field only loses the focus
+    (another window in front, the page rebuilt), and storing what it still shows then would undo a newer value.
+    Returns (finished, stored): finished() for a signal of its own (a pick from a list); stored() after code set the
+    fields and stored them itself (Browse, Find profiles), so going back to the earlier value is a change again."""
+    last = [shown]
+
+    def stored():
+        last[0] = read()
+
+    def finished():
+        value = read()
+        if value != last[0]:
+            last[0] = value
+            store()
+    for edit in edits:
+        edit.editingFinished.connect(finished)
+    return finished, stored
+
+
 def make_control(s: schema.Setting, value, on_change, note=None, monitor=0):
     """A widget for the setting, calling on_change(value) when the player changes it. note(value)
     may return a reason that is appended to a choice's label (a GPU's known problem, #52)."""
@@ -218,7 +241,11 @@ def make_control(s: schema.Setting, value, on_change, note=None, monitor=0):
         w.lineEdit().editingFinished.connect(lambda w=w: on_change(
             w.itemData(w.currentIndex()) if w.currentIndex() >= 0 and w.currentText() == w.itemText(w.currentIndex())
             else w.currentText().strip()))
-        w.currentIndexChanged.connect(lambda i, w=w: on_change(w.itemData(i)) if i >= 0 else None)
+        def picked(i, w=w):
+            if i >= 0:
+                on_change(w.itemData(i))
+        w.currentIndexChanged.connect(picked)
+        w.activated.connect(picked)   # the entry picked before the typed value: the index never left it
         return w
     if s.kind == "fps":
         w = Combo()
@@ -246,6 +273,7 @@ def make_control(s: schema.Setting, value, on_change, note=None, monitor=0):
                 w.setEditText(f"{rate} fps")
                 on_change(rate)
         w.currentIndexChanged.connect(changed)
+        w.activated.connect(changed)   # the entry picked before the typed rate: the index never left it
         w.lineEdit().editingFinished.connect(changed)
         return w
     w = QLineEdit(str(value))  # str, keys
@@ -282,6 +310,7 @@ class SettingRow(QWidget):
     def __init__(self, s: schema.Setting, cfg: Config, changed):
         super().__init__()
         self.s = s
+        self.shown = cfg.settings.get(s.key, s.default)   # the value the control shows, or the player entered last
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 14, 0, 14)
         lay.setSpacing(32)
@@ -306,8 +335,16 @@ class SettingRow(QWidget):
         lay.addLayout(col, 1)
         vendor = cfg.gpu_vendor()
         self.note = lambda v, s=s: cfg.choice_note(vendor, s.key, v)
-        self.control = make_control(s, cfg.settings.get(s.key, s.default),
-                                    lambda v, s=s: changed(s.key, v),
+
+        def entered(value):
+            """The control's signals: a change only when the value is another one than the control showed. Some come
+            without one (editingFinished when the focus leaves for another window or with a rebuilt page, a spin box's
+            Enter), and storing what the row still shows then would undo a newer value of the setting."""
+            if schema.coerce(s, value) != schema.coerce(s, self.shown):
+                self.shown = value
+                changed(s.key, value)
+
+        self.control = make_control(s, self.shown, entered,
                                     note=self.note,
                                     monitor=cfg.settings.get("monitor", 0))
         tip = f"{s.key}" + (f" (default {s.default!r})" if s.default != "" else "")
@@ -534,7 +571,7 @@ class SettingsPage(QWidget):
 
     def _with_save(self, key, value, before):
         """set_value after an import (#1092): the settings to keep, from the imported ones, with the change to
-        `key` on top, and the status texts. The change was made on a page that did not show the Save yet.
+        `key` on top, and the status texts. `before`: the settings without the Save. The change was made on a page that did not show the Save yet.
         a. The row of `key` is still on, or b. off with the Save already holding this value: no conflict.
         c. Otherwise the newer launcher change wins: the Save's values of the settings the row depends on (those
            that alone turn it off on the page as it was) are put back, through the same rules as when the player
@@ -543,6 +580,8 @@ class SettingsPage(QWidget):
            page does with no Save waiting). The Save stays taken, so it does not come back."""
         imported = dict(self.cfg.settings)
         saved = [k for k in imported if k != key and imported[k] != before.get(k, _MISSING)]
+        if not self._available(key, before):   # off without the Save too (another window's newer setting): no conflict
+            return self._changed(imported, key, value)
         if self._available(key, imported) or imported.get(key, _MISSING) == schema.coerce(schema.BY_KEY[key], value):
             trial, notes = self._changed(imported, key, value)
             # the page's own rules for this change can still undo a value of the Save (AMD FSR 3 after its SMAA)
@@ -609,7 +648,7 @@ class SettingsPage(QWidget):
         if row is None:
             return
         s = schema.BY_KEY[key]
-        value = self.cfg.settings.get(key, s.default)
+        value = row.shown = self.cfg.settings.get(key, s.default)
         control = row.control
         control.blockSignals(True)
         try:
@@ -632,10 +671,16 @@ class SettingsPage(QWidget):
 
     def set_value(self, key, value):
         before = dict(self.cfg.settings)
-        if self._take_ingame_graphics():    # a Save still waiting lands first, this change on top (#1092)
-            final, notes = self._with_save(key, value, before)
+        self.cfg.merged_settings.clear()
+        applied = self._take_ingame_graphics()    # a Save still waiting lands first, this change on top (#1092)
+        now = dict(self.cfg.settings)
+        if applied:
+            # That look's save can take newer settings of another window over from launcher.json (#1062): they are no
+            # part of the Save, and stay when it is left out.
+            merged = {k: now[k] for k in list(self.cfg.merged_settings) if k in now}
+            final, notes = self._with_save(key, value, {**before, **merged})
         else:
-            final, notes = self._changed(before, key, value)
+            final, notes = self._changed(now, key, value)
         self.cfg.replace_settings(final)   # never empty for a moment: the prebuild may read them now (#1187)
         # The rows whose values changed show them in place; the control of `key`, which the player may still be
         # typing in or dragging, is neither rebuilt nor touched.
@@ -644,17 +689,36 @@ class SettingsPage(QWidget):
                 self._show(k)
         for note in notes:
             self.window.status(note, False)
-        if key == "monitor" and "frame_rate" in self.rows:    # Match display names the new monitor's rate
-            control = self.rows["frame_rate"].control
-            selected = control.currentIndex() == 0
-            control.setItemText(0, display.label(value))
-            if selected:
-                control.setCurrentIndex(0)
-                control.setEditText(control.itemText(0))
+        if key == "monitor":
+            self._name_match_display()
         if key == "gpu_backend":
             self.cfg.player_chose_graphics_api()   # no longer the Direct3D 12 the launcher chose (Vulkan offer)
         self._apply_dependencies()
         self.touched()
+
+    def _name_match_display(self):
+        """Frame rate's Match display names the monitor's rate."""
+        if "frame_rate" in self.rows:
+            control = self.rows["frame_rate"].control
+            text, named = control.currentText(), control.currentText() == control.itemText(0)
+            if not text and control.currentIndex() == 0 and self.cfg.settings.get("frame_rate") == 0:
+                named = True   # the row emptied, nothing entered: Match display is still what is stored
+            control.setItemText(0, display.label(self.cfg.settings.get("monitor", 0)))
+            if not named and control.currentText() != text:
+                control.setEditText(text)   # a rate that is not in the list (index 0 too): renaming replaced its text
+
+    def show_taken_in(self, keys):
+        """Settings that did not come from this page (a Save of the in-game Graphics screen, a held Upscaling and
+        Anti-aliasing pair the start runs again, #1092; another launcher window's launcher.json, #1062) show in their
+        rows, with the rows they turn on or off and the rows' in-game lines. In place: a value the player is typing in
+        another row stays."""
+        for key in keys:
+            self._show(key)
+        if "monitor" in keys:
+            self._name_match_display()
+        self._apply_dependencies()
+        self.refresh_in_game_lines()
+        self.refresh_preview()
 
     def apply_external(self, changes):
         """Values set elsewhere (the Controls page's bindings): store them, show them in their
@@ -677,6 +741,7 @@ class SettingsPage(QWidget):
         except OSError as e:
             self.window.status(f"Could not save launcher settings: {e}", True)
         self.window.write_toml()
+        self.refresh_in_game_lines()   # a value of the file this save replaced keeps no "In game:" line
         self.changed.emit()
 
     def _dependency_states(self, settings=None):
@@ -824,6 +889,29 @@ class SettingsPage(QWidget):
                     style.polish(widget)
                     widget.update()
         self._refresh_gpu_warnings()
+        self.refresh_in_game_lines()
+
+    def refresh_in_game_lines(self):
+        """The rows the in-game Graphics screen also has (#1092): one quiet line on a build with the screen, and the
+        file's values this launcher can't show ("In game: ..."), which stay in the file. No row is locked: a change
+        here goes into the file too, and the newer change wins."""
+        from .. import ingame
+        if not hasattr(self, "_graphics_screen"):
+            self._graphics_screen = ingame.has_graphics_screen(self.cfg)
+        try:
+            notes = ingame.in_game_notes(self.cfg)
+        except Exception:
+            notes = {}
+        # DLSS's rows where the game's screen offers DLSS: Vulkan on Windows with an RTX card (graphics_menu.cpp
+        # DlssOffered, with the runtime the launcher sets up)
+        offered = dlss.offered_in_game(self.cfg)
+        for key in (*ingame.LAUNCHER_ROWS, "fh1_upscaler", "fh1_output_resolution"):
+            row = self.rows.get(key)
+            if row is None:
+                continue
+            also = self._graphics_screen and (offered or key not in ("fh1_upscaler", "fh1_output_resolution"))
+            lines = ([ingame.ALSO_IN_GAME] if also else []) + ([notes[key]] if key in notes else [])
+            row.set_note(" ".join(lines))   # also clears a line that no longer applies (the Graphics API changed)
 
     def _rows(self, lay, tab, skip=()):
         for section, settings in tab_settings(tab):
@@ -1344,8 +1432,10 @@ class SettingsPage(QWidget):
         (self.xenia if self.cfg.profile["mode"] == "xenia" else self.own).setChecked(True)
         self.xform.setEnabled(self.cfg.profile["mode"] == "xenia")
         self.xenia.toggled.connect(self._profile_mode)
-        self.xcontent.editingFinished.connect(self._xenia_fields)
-        self.xuid.lineEdit().editingFinished.connect(self._xenia_fields)
+        finished, self._xenia_stored = on_edited(
+            (self.xcontent, self.xuid.lineEdit()), self._xenia_values, self._xenia_fields,
+            (self.cfg.profile.get("xenia_content", "").strip(), self.cfg.profile.get("xenia_xuid", "").strip().upper()))
+        self.xuid.activated.connect(lambda _i: finished())   # a profile picked from the list
         self.xuid.setEditText(self.cfg.profile.get("xenia_xuid", ""))
         self._scan_xenia(quiet=True)
         self.search.add("Save profile", "Profile", "Save", self.xenia,
@@ -1372,9 +1462,12 @@ class SettingsPage(QWidget):
             self._xenia_fields()
             self._scan_xenia()
 
+    def _xenia_values(self):
+        return self.xcontent.text().strip(), self.xuid.currentText().strip().upper()
+
     def _xenia_fields(self):
-        self.cfg.profile["xenia_content"] = self.xcontent.text().strip()
-        self.cfg.profile["xenia_xuid"] = self.xuid.currentText().strip().upper()
+        self._xenia_stored()
+        self.cfg.profile["xenia_content"], self.cfg.profile["xenia_xuid"] = self._xenia_values()
         self.touched()
 
     def _scan_xenia(self, quiet=False):
@@ -1432,11 +1525,12 @@ class SettingsPage(QWidget):
                     from .pages import portable_folder_text
                     body.addWidget(label(portable_folder_text(self.cfg), "help"))
                 return w
-            e.editingFinished.connect(lambda e=e: self._adv(key, e.text().strip()))
+            _finished, stored = on_edited((e,), lambda: e.text().strip(), lambda: self._adv(key, e.text().strip()),
+                                          adv.get(key, "").strip())
             h.addWidget(e)
             if browse:
                 b = QPushButton("Browse")
-                b.clicked.connect(lambda _=False, e=e, t=title: self._browse_into(e, t, key))
+                b.clicked.connect(lambda _=False, e=e, t=title: self._browse_into(e, t, key, stored))
                 h.addWidget(b)
             return w
 
@@ -1518,10 +1612,11 @@ class SettingsPage(QWidget):
                         file_dialogs.KEY + " native file picker chooser explorer browse " + file_dialogs.HELP)
         return w
 
-    def _browse_into(self, edit, title, key):
+    def _browse_into(self, edit, title, key, stored):
         d = QFileDialog.getExistingDirectory(self, title, edit.text() or str(Path.home()))
         if d:
             edit.setText(d)
+            stored()
             self._adv(key, d)
 
     def _extras_changed(self):
@@ -1537,8 +1632,14 @@ class SettingsPage(QWidget):
         self.preview.setPlainText(self.window.preview_text())
 
     def rebuild(self):
-        """After a reset: recreate the pages from the config."""
+        """After a reset: recreate the pages from the config. The old pages' editors say nothing any more: removing the
+        one with the focus ends its editing, and what it holds is older than the values the page is rebuilt from."""
+        for page in (*(self.stack.widget(i) for i in range(self.stack.count())), *self._hosted.values()):
+            for kind in (QLineEdit, QComboBox, QAbstractSpinBox, QAbstractSlider):
+                for editor in page.findChildren(kind):
+                    editor.blockSignals(True)
         self.rows.clear()
+        self.__dict__.pop("_graphics_screen", None)   # the build may have changed (Setup's Build)
         self.search.clear_targets()
         cur = self.tabs.currentIndex()
         while self.stack.count():

@@ -31,6 +31,7 @@
 #include "native_device.h"
 #include "native_lists.h"
 #include "pass_ledger.h"
+#include "render_meter.h"
 #include "../platform/cockpit_gauges.h"
 #include "../platform/ffcb_ring.h"
 #include "../platform/guest_addr.h"
@@ -219,6 +220,7 @@ extern "C" REX_FUNC(DrawModelNow) {
     ring_replay.on = true;
   }
 #endif
+  ++forza::render_meter::t_lists;        // the render thread meter's command lists
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace
 #if FORZA_TU4

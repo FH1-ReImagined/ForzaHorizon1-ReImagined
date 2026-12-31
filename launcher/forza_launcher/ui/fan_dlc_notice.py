@@ -61,7 +61,10 @@ class FanDlcNotice(QFrame):
                 QMessageBox.warning(self, fan_dlc.MOVE_BUTTON, literal(str(e)))
                 break
         text = " ".join(fan_dlc.moved_text([p], root, home) for p, root in done)
-        for page in (getattr(self.window, "play", None), getattr(self.window, "setup", None)):
+        setup = getattr(self.window, "setup", None)
+        if done and setup is not None:
+            setup.check_dlc()
+        for page in (getattr(self.window, "play", None), setup):
             if page is not None:
                 page.refresh()
         self.refresh()

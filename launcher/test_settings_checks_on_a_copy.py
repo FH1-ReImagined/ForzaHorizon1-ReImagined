@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import antialiasing, dlss, game, gpu, native_scene, online_features, paths, specs
 from forza_launcher.config import Config
 try:
@@ -450,6 +451,10 @@ class ResetBuildsTheSettingsFirst(unittest.TestCase):
                 for part in ("advanced", "profile"):
                     cfg.d[part].pop("data_root", None)
                     reference.d[part].pop("data_root", None)
+                for each in (cfg, reference):   # the in-game graphics record names its data folder and file (#1092)
+                    each.d.get("graphics_rows", {}).pop("folder", None)
+                    each.d.get("graphics_rows", {}).pop("stamp", None)
+                    each.d.pop("last_graphics_import", None)
                 self.assertEqual(json.dumps(cfg.d, sort_keys=True), json.dumps(reference.d, sort_keys=True))
                 window.settings.rebuild.assert_called_once_with()
 

@@ -35,6 +35,7 @@
 #include "frame_stats.h"
 #include "stall_watch.h"
 #include "../hooks/frame_time.h"
+#include "../hooks/render_meter.h"
 #include "../platform/ultrawide.h"
 #include "../platform/xr.h"
 
@@ -274,6 +275,7 @@ void CaptureHostOutput(double now, const std::string& dir, bool precise = false)
 // void VdSwap(buffer_ptr, fetch_ptr, unk2, unk3, unk4, frontbuffer_ptr,
 //             texture_format_ptr, color_space_ptr, width_ptr, height_ptr)
 extern "C" REX_FUNC(__imp__VdSwap) {
+  forza::render_meter::OnSwap();  // first: the render thread's frame ends at the call
   static GuestFunc sdk = forza::SdkImport("__imp__VdSwap");
   static const auto start = std::chrono::steady_clock::now();
   const uint32_t packet_addr = ctx.r3.u32;

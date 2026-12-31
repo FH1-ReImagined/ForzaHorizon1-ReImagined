@@ -14,6 +14,7 @@ except ImportError:
     QApplication = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import config, fm4cars, game, power, save_editor, saves  # noqa: E402
 
 ONE = "frame_rate in Settings > Advanced > Other settings is one the launcher already sets. Remove it there."
