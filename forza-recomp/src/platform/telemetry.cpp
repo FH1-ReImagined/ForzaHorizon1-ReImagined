@@ -243,6 +243,14 @@ bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out) {
   }
   return true;
 }
+bool LocalCarGear(uint8_t* base, CarRef& car, uint8_t& gear, float& rpm) {
+  const auto read = [base](uint32_t a, void* d, size_t n) { return Read(base, a, d, n); };
+  const auto find = [base](uint32_t& found) {
+    std::array<float, 3> position{}, forward{};
+    return LocalCar(base, found, position, forward);
+  };
+  return CarGear(car, Now(), FORZA_TU4 != 0, read, find, gear, rpm);
+}
 void Rumble(uint16_t left, uint16_t right) {
   Gate().Rumble(left, right, Now());  // always: the wheel reads it without the bridge
 }
