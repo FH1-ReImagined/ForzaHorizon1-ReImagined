@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import dlss
 try:
     from PySide6.QtCore import QCoreApplication, QEvent, QTimer

@@ -17,6 +17,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import builder, cli, datafolder, installer, paths, prepare, updater  # noqa: E402
 
 try:

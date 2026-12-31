@@ -18,6 +18,7 @@ except ImportError:
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
+import isolated_home  # noqa: E402,F401
 
 from forza_launcher import schema  # noqa: E402
 

@@ -10,6 +10,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from forza_launcher import build_env, game, gpu, shader_prebuild  # noqa: E402

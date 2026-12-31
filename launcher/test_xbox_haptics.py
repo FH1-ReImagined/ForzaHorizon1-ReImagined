@@ -9,6 +9,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher.haptics.settings import DEFAULTS, normalize
 from forza_launcher.haptics.service import HapticsService, supports_xbox
 from forza_launcher.haptics.telemetry import Decoder

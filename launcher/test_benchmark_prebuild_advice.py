@@ -19,6 +19,7 @@ except ImportError:
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import shader_prebuild as SP  # noqa: E402
 
 HEADER = HERE.parent / "forza-recomp" / "src" / "platform" / "benchmark_start.h"
