@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import build_env, datafolder, dlccheck, fan_dlc, game, installer
 from forza_launcher.fm4cars import PACKAGE as FM4_CARS
 from test_xcontent import build as build_stfs

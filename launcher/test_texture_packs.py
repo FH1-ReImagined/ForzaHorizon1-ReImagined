@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 
 from forza_launcher import config, crash_report, game, power, schema, texture_compress, texture_packs  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402

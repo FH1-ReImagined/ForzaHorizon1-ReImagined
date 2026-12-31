@@ -16,7 +16,8 @@
 #             ~/.cache/forza-prerelease/sdk.stamp). Reinstalling affects every running game.
 #   build     ninja -j4 (nice) of forza-recomp/out/build/linux-tu4 and linux, then restores
 #             forza-recomp/generated/rexglue.cmake (codegen rewrites it)
-#   unit      unit tests: server/tests/, launcher/test_*.py
+#   unit      unit tests: server/tests/, launcher/test_*.py, in a scratch home folder
+#             (tools/run_launcher_tests.py), never with the launcher's real settings
 #   boot      the TU4 build to the main menu on a scratch profile (a copy of the Xenia save,
 #             $FORZA_XENIA_CONTENT, never ~/.local/share/forza) once per present_effect bilinear,
 #             cas, fsr, fsr3 (temporal, Performance at 1440p), smaa (SMAA 1x at 1440p, #132); the base build once. "Main menu
@@ -137,15 +138,9 @@ check_build() {
 
 # ---------------------------------------------------------------- unit
 check_unit() {
-    local rc=0 n=0 f
-    for f in launcher/test_*.py; do
-        python3 -m unittest "$f" 2>&1 | tail -n 3 || rc=1
-        [ "${PIPESTATUS[0]}" = 0 ] || rc=1
-        n=$((n + 1))
-    done
-    (cd server && python3 -m unittest discover -s tests -t . 2>&1 | tail -n 3; exit "${PIPESTATUS[0]}") || rc=1
-    [ $rc = 0 ] && echo "RESULT: $n launcher test files and the server tests"
-    return $rc
+    # In a scratch home folder of the run, never the real one; a test that reaches the usual folders fails.
+    python3 tools/run_launcher_tests.py --server || return 1
+    echo "RESULT: $(ls launcher/test_*.py | wc -l) launcher test files and the server tests"
 }
 
 # ---------------------------------------------------------------- game runs
@@ -367,7 +362,8 @@ check_launcher() {
     head -c 4096 /dev/urandom > "$fake/libstdc++.so.6"
     if [ -n "$iso" ]; then isos=("$iso"); else isos=(HorizonISO/*.iso); fi
     [ -f "${isos[0]}" ] || { echo "no disc image (--iso PATH, default HorizonISO/*.iso)"; return 1; }
-    FAKE_LIBS="$fake" PYTHONPATH="$ROOT/launcher" python3 -I - "${isos[0]}" "$LOG/disc" "$ROOT" <<'EOF'
+    # XDG_CONFIG_HOME: the launcher keeps its default.xex verdicts in its config folder, never the real one here
+    XDG_CONFIG_HOME="$LOG/config" FAKE_LIBS="$fake" PYTHONPATH="$ROOT/launcher" python3 -I - "${isos[0]}" "$LOG/disc" "$ROOT" <<'EOF'
 import os, subprocess, sys
 # Like a frozen launcher: its own Python (and ssl) load fine, but the programs it starts
 # (the system openssl) inherit a library path with libraries they cannot load.

@@ -76,7 +76,8 @@ jobs:
           exe=forza-texcompress; [ "$RUNNER_OS" = Windows ] && exe=forza-texcompress.exe
           echo "FORZA_TEXCOMPRESS=$RUNNER_TEMP/texcompress/$exe" >> "$GITHUB_ENV"
       - name: Launcher unit and Qt tests
-        run: python -m unittest discover -s launcher -p 'test_*.py' -v
+        # each file alone in a scratch home; one that reaches the player's usual folders fails
+        run: python tools/run_launcher_tests.py -v
       - if: runner.os == 'Linux'
         name: Forza Live server tests (the server/ submodule's pinned commit)
         working-directory: server

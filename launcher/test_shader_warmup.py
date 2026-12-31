@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 sys.path.insert(0, str(Path(__file__).parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher.shader_warmup import Monitor, Status, _LIMIT
 
 

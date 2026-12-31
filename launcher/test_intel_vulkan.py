@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_home  # noqa: E402,F401
 
 from forza_launcher import build_env, gpu, specs, vulkan_probe  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
