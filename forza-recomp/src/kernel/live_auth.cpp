@@ -19,6 +19,7 @@
 #include "live_signing.h"
 #include "lsp_request_header.h"
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
 
 #include <ctime>
@@ -28,6 +29,12 @@
 #ifndef FORZA_BUILD_ID  // CMake sets it (FORZA_BUILD_ID: the launcher's version, or git-<commit>)
 #define FORZA_BUILD_ID "dev"
 #endif
+
+// The gameplay mods that are on (#924): the launcher sets it only when one is loaded
+// (Mods > Drag tires: "drag-tires"). A server whose WELCOME takes them (kMods) gets them signed
+// (V2), and keeps those calls' results off its ranked boards. It is the player's word.
+REXCVAR_DEFINE_STRING(live_mods, "", "Network/Forza Live",
+                      "Gameplay mods that are on, for the Forza Live server's boards (set by the launcher)");
 
 namespace forza::live_auth {
 
@@ -43,6 +50,7 @@ struct State {
   ls::SigningKey key;
   std::string friends_key;  // for the one upgrade (main names only)
   std::string old_key;      // for a server before signed requests (not main names)
+  std::string mods;         // live_mods as signed (ls::ModsValue), "" for none (#924)
   bool welcomed = false;        // a WELCOME came
   bool signed_server = false;   // ... with the auth part: the server knows signed requests
   ls::WelcomeAuth last;         // the newest auth part
@@ -50,7 +58,7 @@ struct State {
   std::string answered;         // the challenge our last signature answered
   std::string hurried;          // the challenge a HELLO was sent at once for
   std::string upgraded;         // the challenge the upgrade was sent with
-  bool told_old = false, told_taken = false, told_legacy = false;
+  bool told_old = false, told_taken = false, told_legacy = false, told_mods = false;
 } st;
 
 int64_t Now() { return int64_t(std::time(nullptr)) + st.offset; }
@@ -82,6 +90,7 @@ void SetServer(const std::string& host) {
   st.key = ls::SigningKey::FromSeed(seed);
   st.friends_key = friends_key;
   st.old_key = ls::OldServerKey(friends_key, st.name);
+  st.mods = ls::ModsValue(REXCVAR_GET(live_mods));
   st.ready = true;
   REXLOG_INFO("FORZA_LIVE: requests to {} are signed (public key {}); the friends key is not sent",
               st.name, ls::Hex(st.key.Public()).substr(0, 16));
@@ -115,6 +124,16 @@ bool OnWelcome(const uint8_t* tail, size_t size) {
   st.signed_server = true;
   st.offset = w.server_time - int64_t(std::time(nullptr));
   st.last = w;
+  if (!st.mods.empty() && !st.told_mods) {
+    st.told_mods = true;
+    if (w.flags & ls::kMods) {
+      REXLOG_INFO("FORZA_LIVE: mods on ({}): {} gets them with each call and keeps those results "
+                  "off its ranked boards", st.mods, st.name);
+    } else {
+      REXLOG_INFO("FORZA_LIVE: mods on ({}), but {} does not take them: calls go as before",
+                  st.mods, st.name);
+    }
+  }
   if (w.flags & ls::kProven) return false;
   const bool refused = (w.flags & ls::kChecked) && st.answered == w.challenge;
   if (refused && (w.flags & ls::kBound) && !st.told_taken) {
@@ -165,8 +184,10 @@ std::string RequestLines(const std::string& head, const std::string& body) {
   std::string lines = LspRequestHeader::BuildLine(head, FORZA_BUILD_ID, FORZA_TITLE_UPDATE);
   std::lock_guard<std::mutex> lock(mutex);
   if (!st.ready || LspRequestHeader::Has(head, "x-forza-auth")) return lines;
+  // The mods only to a server that said it takes them (kMods): any other gets V1 (#924).
   lines += ls::AuthHeaderLine(st.key, st.name, forza::IdentityXuid(), Now(),
-                              ls::Hex(RandomBytes(16)), head, body);
+                              ls::Hex(RandomBytes(16)), head, body,
+                              ls::ModsFor(st.signed_server, st.last.flags, st.mods));
   if (st.welcomed && !st.signed_server && !st.main) {
     lines += "X-Friends-Key: " + ls::Hex(st.old_key, true) + "\r\n";
   }
