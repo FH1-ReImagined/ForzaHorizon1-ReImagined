@@ -2009,7 +2009,7 @@ compiled, by the Windows build, and has run on no GPU yet.
 
 First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brought 1570
 (#126's merge `4f53094`). ReIGlue's own list then counted 260 commits. The pin then moved to
-`8ee7503` (below), then to `79ee134`, `92490dd` and `f6659c1` (last three sections).
+`8ee7503` (below), then to `79ee134`, `92490dd`, `f6659c1` and `5440213` (last four sections).
 
 ## ReIGlue 1590: clear views on their 1x owner by default (#1221)
 
@@ -2155,4 +2155,54 @@ longer and the first drive can hitch. No cache has to be deleted.
 does. `forza.log` says at every Direct3D 12 start which form is in use and why (`DXBC control flow: ...`).
 
 Pinned at `f6659c1`, ReIGlue main at #150's merge commit. Over `92490dd` it brings 1830. ReIGlue's own list
-now counts 275 commits.
+then counted 275 commits. The pin then moved to `5440213` (below).
+
+## ReIGlue 1540: Direct3D 12 no longer copies resolves that nothing reads (#1229)
+
+Refs #1229. For players: Direct3D 12 is faster. On a GeForce GTX 1650 Ti the benchmark went from 36.8 to
+45.2 fps at the default picture settings. Vulkan is not touched, and nothing has to be set.
+
+1540 ([ReIGlue #123](https://github.com/FH1-ReImagined/ReIGlue/pull/123)), Direct3D 12: with
+`readback_resolve = "some"`, the game's default, a resolve that is already in guest memory is no longer
+copied into a host readback buffer. "some" copies a resolve into guest memory only on a miss: its first
+resolve, or the first one after the game has not used it for 60 frames. Direct3D 12 still recorded a copy
+for every resolve of every frame, about 88 a frame in the benchmark, and nothing read them. Vulkan has left
+them out since 0065. The ranges the game reads on the CPU (Big Shot, the online photo, the photo focus
+depth, the paint job at 2x, replay movies, the damage picture) are copied every time, as before, and so is
+every resolve with `readback_resolve` set to "fast" or "full". Above a draw resolution scale of 1x the
+left-out copy also used to order the writes into the scaled resolve buffer; a barrier does that now.
+
+Measured on Windows 11 (Core i5-10300H, GeForce GTX 1650 Ti with driver 32.0.16.1091, Intel UHD with driver
+31.0.101.2141), Direct3D 12, the benchmark with the setting off against on:
+
+| GPU and scene | Off | On |
+| --- | --- | --- |
+| GTX 1650 Ti, default picture settings (720p scene, 4x anti-aliasing), frame rate limit raised | 36.8 fps, 27.1 ms a frame | 45.2 fps, 22.1 ms a frame |
+| GTX 1650 Ti, render scale 2, 540p scene, no anti-aliasing | 20.7 fps | 23.8 fps |
+| GTX 1650 Ti, 540p scene, no anti-aliasing | 44.6 fps | 56.0 fps |
+| Intel UHD, 540p scene, no anti-aliasing | 8.14 fps | 8.60 fps |
+
+The first two rows are one run each; the last two are the mean of two runs each on an earlier head of the
+change. In the first row the GPU's readback time went from 8.0 ms a frame to 0, with 92 copies a frame left
+out. On the Intel UHD the gain is about half of what the copies cost, and the launcher picks Vulkan for that
+GPU anyway.
+
+Checked with the setting off and on: car pictures after an upgrade and a repaint were byte-identical on both
+GPUs, a saved photo at render scale 2 looked the same, and switching the mode and the setting while driving
+worked. With the setting on, a saved photo on the GTX showed the scene, and Vulkan on the Intel UHD ran with
+none of the new log lines. Not checked on Windows: Big Shot, the online photo, replay movies and the damage
+picture (by the code they are copied every time, as before). No AMD card was tested.
+
+Two faults turned up during these runs. Neither is caused by this change: both also happen with the setting
+off. A saved photo can show the "TAKING PHOTO" box, or be black when the shader cache is cold (#1300). On
+the Intel UHD with Direct3D 12 the graphics device is sometimes lost in free roam (#1299): 4 of 10 sessions
+with the setting off and 2 of 19 with it on, too few to say that the change makes it rarer.
+
+`d3d12_readback_skip_repeats = false` in `forza.toml` brings the copy for every resolve back; it can be
+switched while the game runs. `forza.log` counts the copies into guest memory, the copies recorded on the
+GPU and the ones left out, at 1 and each power of two, and every 600 frames while `fh1_gpu_profile` is on.
+Two test aids are read once at the start and are never for play: `FORZA_TEST_D3D12_READBACK_LOG` (a line per
+resolve readback of up to four memory ranges) and `FORZA_TEST_D3D12_READBACK_SKIP_BARRIER=1`.
+
+Pinned at `5440213`, ReIGlue main at #123's merge commit. Over `f6659c1` it brings 1540. ReIGlue's own list
+now counts 276 commits.
