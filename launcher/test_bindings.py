@@ -548,6 +548,54 @@ class EditorTests(unittest.TestCase):
         self.assertFalse(self.ed.capture)
         self.assertEqual(dict(self.cfg.settings), before)
 
+    def show_table(self, width):
+        from PySide6.QtWidgets import QScrollArea
+        from forza_launcher.ui import theme
+        theme.load_fonts()
+        self.page.setStyleSheet(theme.stylesheet())
+        self.page.resize(width, 550)  # 620 high minus the body margin and header
+        self.page.show()
+        self.page.activateWindow()
+        self.addCleanup(self.page.close)
+        self.step()
+        return self.page.findChild(QScrollArea)
+
+    def test_row_actions_fit_the_minimum_window_with_the_controller_badge(self):
+        from PySide6.QtCore import QSize
+        from forza_launcher.ui.controller_widgets import button_icon
+        scroll = self.show_table(634)  # 900 wide minus the sidebar and body margins
+        row = self.row("rb")
+        row.reset.setIcon(button_icon("A"))
+        row.reset.setIconSize(QSize(24, 24))
+        self.step()
+        self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+        for button in (row.bind, row.clear, row.reset):
+            self.assertGreaterEqual(button.width(), button.minimumSizeHint().width())
+            self.assertTrue(row.rect().contains(button.geometry()))
+        self.assertGreaterEqual(row.value.y(), row.title.y() + row.title.height())
+
+    def test_cancel_stays_visible_when_the_rows_above_it_wrap(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        self.cfg.settings.update(wheel_pedal_device="Hydraulic Pedals with Three Independent Load Cells",
+                                 wheel_pedal_axes="throttle=2,brake=1,clutch=0")
+        self.ed.refresh()
+        scroll = self.show_table(774)  # default width
+        button = self.ed.rows[-1].bind
+        button.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(button, Qt.Key_Space)
+        self.step()
+        scroll.ensureWidgetVisible(button, 20, 20)
+        view = scroll.viewport()
+        self.assertTrue(view.rect().contains(button.rect().translated(button.mapTo(view, QPoint()))))
+        self.page.resize(634, 550)
+        self.step(4)
+        self.assertEqual(button.text(), "Cancel")
+        self.assertTrue(button.hasFocus())
+        self.assertTrue(view.rect().contains(button.rect().translated(button.mapTo(view, QPoint()))))
+        QTest.keyClick(button, Qt.Key_Escape)
+        self.assertIsNone(self.ed.binding)
+
     def test_navigation_ignores_the_device_while_binding(self):
         from forza_launcher.gamepad import State
         from forza_launcher.ui.gamepad import Navigation

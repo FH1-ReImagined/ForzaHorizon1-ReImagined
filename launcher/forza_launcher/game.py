@@ -333,6 +333,7 @@ class LaunchPlan:
     fm4_track: str = ""
     log_kept_end: bytes | None = None  # the last bytes of a log that could not be moved aside (session_start)
     vr: bool = False     # "Play in VR" (#1092: the window forgets its record when the game ends)
+    relaunch_toml: str | None = field(default=None, repr=False)  # None on the original start
 
     def command_line(self) -> str:
         # Display only (the preview and `print-command`): the launcher starts self.argv as a list.
@@ -1474,6 +1475,19 @@ class Session:
             env.update(self.haptics.new_stream())
         elif wanted:
             self.log('Controller haptics need a game build with the FH1 telemetry bridge.')
+        if extra.get("FORZA_RELAUNCHED") and not plan.vr:
+            # Exit 75 starts a fresh process with the same arguments but it reads forza.toml again.
+            # Snapshot it for the Vulkan cache check. If missing, unreadable or large, just restart.
+            plan.relaunch_toml = ""
+            limit = 64 * 1024
+            try:
+                if plan.toml_path.is_file():
+                    with plan.toml_path.open("rb") as f:
+                        raw = f.read(limit + 1)
+                    if len(raw) <= limit:
+                        plan.relaunch_toml = raw.decode("utf-8-sig")
+            except (OSError, UnicodeError):
+                pass
         try:
             self.proc = subprocess.Popen(plan.argv, cwd=plan.cwd, env=env, stdin=subprocess.DEVNULL)
         except BaseException:

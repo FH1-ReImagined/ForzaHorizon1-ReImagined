@@ -174,6 +174,7 @@ set(FORZA_SOURCES
     src/disc/pause_hooks.cpp
     src/hooks/gpu_wait.cpp
     src/hooks/render_idle.cpp
+    src/hooks/render_meter.cpp
     src/hooks/gamma_transition.cpp
     src/hooks/scene_resolution.cpp
     src/hooks/scene_tiling.cpp
@@ -197,6 +198,7 @@ set(FORZA_SOURCES
     src/hooks/online_photo.cpp
     src/hooks/photo_focus.cpp
     src/hooks/thumbnail_sync.cpp
+    src/hooks/paint_shop_two_tone.cpp
     src/hooks/world_challenge.cpp
     src/hooks/ambient_leaderboard.cpp
     src/hooks/teleport_velocity.cpp

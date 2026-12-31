@@ -2009,7 +2009,7 @@ compiled, by the Windows build, and has run on no GPU yet.
 
 First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brought 1570
 (#126's merge `4f53094`). ReIGlue's own list then counted 260 commits. The pin then moved to
-`8ee7503` (below).
+`8ee7503` (below), then to `79ee134`, `92490dd`, `f6659c1` and `5440213` (last four sections).
 
 ## ReIGlue 1590: clear views on their 1x owner by default (#1221)
 
@@ -2039,3 +2039,170 @@ exactness script.
 
 Pinned at `8ee7503`, ReIGlue main at #127's merge commit. Over `4f53094` it brings 1590 (its two
 commits up to `e8cbd43`). ReIGlue's own list now counts 261 commits.
+
+## ReIGlue 1600 to 1790 and 1260: tests, failure paths and diagnostics (#1235, #1085, #400)
+
+With this pin nothing changes for a player at default settings: no picture or speed difference. Each
+change is described from ReIGlue's own list (`docs/reiglue/commits.md`) and its pull request.
+
+Opt-in or test aids, off unless set:
+- 1600 ([ReIGlue #129](https://github.com/FH1-ReImagined/ReIGlue/pull/129)), Direct3D 12:
+  `FORZA_TEST_DXBC_SWITCH` (`off:<hash>[,...]` or `on:<hash>[,...]`; since 1830 also `off:all` and `on:all`,
+  every guest shader) picks the DXBC translator's control-flow form (`switch` or a chain of `if`s) per
+  guest shader, for the green cockpit of #1235. It has no effect on Intel cards. Unset, the pointer stays
+  null; since 1830 one line at every start still says which form is in use. Never for play.
+- 1660 ([ReIGlue #135](https://github.com/FH1-ReImagined/ReIGlue/pull/135)), Vulkan: on the opt-in
+  fragment shader interlock path, 2x MSAA reads host sample 3 (not bit 2) as the second guest sample,
+  so the coverage of only the bottom-right sample is no longer lost. Not the default path.
+- 1750 ([ReIGlue #141](https://github.com/FH1-ReImagined/ReIGlue/pull/141)), scaled resolves: with
+  `pre_mask_resolve_l2_block` off (not the default), a CPU write to one page no longer clears the
+  scaled flags of unrelated pages in the same 8 MiB group. The default pre-mask and GPU writes behave
+  as before.
+
+Diagnostics:
+- 1740 ([ReIGlue #140](https://github.com/FH1-ReImagined/ReIGlue/pull/140)): the `GPU slow frames`
+  report (#400) names a cause only when one measured cost covers more than half of the slow
+  intervals; otherwise it says `unclear`. Frame timing and CSV columns are unchanged.
+- 1780 ([ReIGlue #144](https://github.com/FH1-ReImagined/ReIGlue/pull/144)), Direct3D 12: the
+  `fh1_gpu_profile` timestamps (1440, #1085) are read back only for a fence value below the next
+  submission; after a device removal every slot no longer goes to the readback path.
+- 1790 ([ReIGlue #145](https://github.com/FH1-ReImagined/ReIGlue/pull/145)), Direct3D 12 and Vulkan:
+  `fh1_gpu_profile` keeps the time of submissions that finish after the report that counted their
+  frame, and puts it into the next report. Shutdown drops the old ledger callbacks and partial report.
+
+Failure paths and build:
+- 1610 ([ReIGlue #130](https://github.com/FH1-ReImagined/ReIGlue/pull/130)), Direct3D 12: an upload
+  page is released once, by its `ComPtr`, when `Map` fails (a manual release had dropped the only
+  reference before the destructor ran).
+- 1690 ([ReIGlue #134](https://github.com/FH1-ReImagined/ReIGlue/pull/134)), SPIR-V: a texture fetch
+  with a fractional raster and only one axis scaled no longer selects the missing texel-offset
+  reciprocal of the other axis (it emitted ID zero). The game's split renderer currently needs equal
+  draw scales.
+- 1700 ([ReIGlue #138](https://github.com/FH1-ReImagined/ReIGlue/pull/138)), build: the FSR 3 and SMAA
+  downloads retry temporary errors up to twice, and each download is checked against its SHA-256 pin
+  before it replaces a cached file.
+
+macOS only:
+- 1260 ([ReIGlue #94](https://github.com/FH1-ReImagined/ReIGlue/pull/94)): the Saving Content
+  backdrop stays on the HUD layer on macOS with the native HUD. No other platform is touched.
+
+Pinned at `79ee134`, ReIGlue main at #94's merge commit. Over `8ee7503` it brings 1600, 1610, 1660,
+1690, 1700, 1740, 1750, 1780, 1790 and 1260. The pin then moved to `92490dd` (below).
+
+## ReIGlue 1630, 1820 and 1810: ambient occlusion inputs, texture watches, long Windows paths (#1283)
+
+1630 ([ReIGlue #133](https://github.com/FH1-ReImagined/ReIGlue/pull/133)), Vulkan: **Ambient occlusion**
+(`world_ambient_occlusion`, off by default) checks that its depth and stencil inputs cover the whole
+scene before it reads them. With a depth input that is too small it now leaves the shadows as they are,
+where it used to read outside the image; a stencil input that is too small counts as a missing one. With
+inputs of the right size the picture is meant to stay the same. ReIGlue's script tests check both guards
+and compile the passes.
+
+1820 ([ReIGlue #149](https://github.com/FH1-ReImagined/ReIGlue/pull/149)), Vulkan and Direct3D 12: a
+texture that is destroyed reads the handles of its memory watches under the lock. Before, a write by the
+game at that moment could free the same watch twice, and a later write then crashed the game. That was
+seen only in test runs of a change that is not merged, whose test switch destroys every texture at the
+end of every frame. The same code was in the SDK pinned until now, but a normal build never showed it.
+With the fix, eight such test runs of three minutes (the Windows build under Proton on Linux, Vulkan) had
+no crash; without it five of six crashed. A watch that is cancelled twice is now left alone and logged once.
+
+1810 ([ReIGlue #147](https://github.com/FH1-ReImagined/ReIGlue/pull/147)), Windows: files whose full path
+is 260 characters or longer open, whatever Windows' long path setting is (#1283). In a deep data folder the
+game was told that some files of an installed DLC pack do not exist, and crashed when Horizon Rally loaded.
+On Windows 11 (GeForce GTX 1650 Ti, Vulkan, long paths off) a build with this change drove Rally Heats to the
+finish from a data folder of 104 characters, where 0.5.0 crashes, and played as before from a short one. That
+build had 1630 but not 1820. With this pin (same PC, long paths off) a Title Update 4 build drove free roam on
+Vulkan from a short data folder, ran with Ambient occlusion High, and drove Rally Heats to the finish from a data
+folder of 104 characters on Vulkan and on Direct3D 12, with the progress there after a restart. Seven starts had
+no crash, no lost device, no `Cannot open host file` line and no line about a watch cancelled twice.
+On Linux (Radeon RX 9060 XT, Vulkan) the game was run with this pin: it saves and loads, logs no new warning or
+error against `79ee134`, and a frame in photo mode takes as long at the same number of draws (+0.4 %, standard
+error 1.0 %).
+A file that is there but cannot be opened is now logged once, on every system
+(`Cannot open host file`). Install DLC needs its own half of the fix ([launcher.md](launcher.md)).
+
+Pinned at `92490dd`, ReIGlue main at #147's merge commit. Over `79ee134` it brings 1630, 1820 and 1810.
+ReIGlue's own list then counted 274 commits. The pin then moved to `f6659c1` (below).
+
+## ReIGlue 1830: guest shader control flow as if-chains on NVIDIA (#1235, #1256)
+
+Refs #1235, #1256. For players: on a GeForce with Direct3D 12 the cockpit camera no longer turns green, and
+the rear window and the mirrors of your own car are right again. The windows of other cars on the road can
+still glow or show coloured dots there; Vulkan, the launcher's choice on NVIDIA, shows none of this.
+
+1830 ([ReIGlue #150](https://github.com/FH1-ReImagined/ReIGlue/pull/150)), Direct3D 12: on NVIDIA cards the
+control flow of the game's shaders is translated as if-chains instead of a `switch` statement, as on Intel
+cards already. Only that outer wrapper changes; the translator's other `switch` blocks stay in both forms.
+On a GeForce GTX 1650 Ti (Windows 11, driver 32.0.16.1091), with a 540p scene and MSAA off, the `switch` gave
+the cockpit camera a green tint in 15 of 28 runs and a glow or coloured dots on the car's glass in 24 of 28;
+an earlier build with `--dxbc_switch=false` showed neither in 14 runs. At the default scene settings the
+`switch` gave the green tint in 1 of 14 runs and wrong glass in 10 of 14.
+
+With this change on the same card and driver, the green tint came in 0 of 8 runs at 540p with MSAA off and
+0 of 6 at the default scene settings, and the glass of the player's car was wrong in 0 of 8 and 0 of 6; with
+the `switch` forced back in the same build it was 3 of 8 and 0 of 6 (green) and 6 of 8 and 4 of 6 (glass).
+The glass of other cars on the road was still wrong in 8 of 12 runs with this change (Vulkan: 0 of 7), so
+#1256 stays open. The car's exhaust can still show dots after photo mode, in both forms; the cause is not
+known. Intel cards keep their own rule and Vulkan is not touched. AMD cards are unchanged; other NVIDIA cards
+and drivers were not tested.
+
+The benchmark was the same with both forms in that run (44.38 against 44.41 fps, two runs each). An earlier
+comparison had the if-chains about 2 % lower (43.26 against 44.17 fps); two runs each neither confirm nor
+exclude that. The graphics driver compiles the new shaders once after the update, so the first start is
+longer and the first drive can hitch. No cache has to be deleted.
+
+`dxbc_switch=true` does not bring the `switch` back on NVIDIA; for tests, `FORZA_TEST_DXBC_SWITCH=on:all`
+does. `forza.log` says at every Direct3D 12 start which form is in use and why (`DXBC control flow: ...`).
+
+Pinned at `f6659c1`, ReIGlue main at #150's merge commit. Over `92490dd` it brings 1830. ReIGlue's own list
+then counted 275 commits. The pin then moved to `5440213` (below).
+
+## ReIGlue 1540: Direct3D 12 no longer copies resolves that nothing reads (#1229)
+
+Refs #1229. For players: Direct3D 12 is faster. On a GeForce GTX 1650 Ti the benchmark went from 36.8 to
+45.2 fps at the default picture settings. Vulkan is not touched, and nothing has to be set.
+
+1540 ([ReIGlue #123](https://github.com/FH1-ReImagined/ReIGlue/pull/123)), Direct3D 12: with
+`readback_resolve = "some"`, the game's default, a resolve that is already in guest memory is no longer
+copied into a host readback buffer. "some" copies a resolve into guest memory only on a miss: its first
+resolve, or the first one after the game has not used it for 60 frames. Direct3D 12 still recorded a copy
+for every resolve of every frame, about 88 a frame in the benchmark, and nothing read them. Vulkan has left
+them out since 0065. The ranges the game reads on the CPU (Big Shot, the online photo, the photo focus
+depth, the paint job at 2x, replay movies, the damage picture) are copied every time, as before, and so is
+every resolve with `readback_resolve` set to "fast" or "full". Above a draw resolution scale of 1x the
+left-out copy also used to order the writes into the scaled resolve buffer; a barrier does that now.
+
+Measured on Windows 11 (Core i5-10300H, GeForce GTX 1650 Ti with driver 32.0.16.1091, Intel UHD with driver
+31.0.101.2141), Direct3D 12, the benchmark with the setting off against on:
+
+| GPU and scene | Off | On |
+| --- | --- | --- |
+| GTX 1650 Ti, default picture settings (720p scene, 4x anti-aliasing), frame rate limit raised | 36.8 fps, 27.1 ms a frame | 45.2 fps, 22.1 ms a frame |
+| GTX 1650 Ti, render scale 2, 540p scene, no anti-aliasing | 20.7 fps | 23.8 fps |
+| GTX 1650 Ti, 540p scene, no anti-aliasing | 44.6 fps | 56.0 fps |
+| Intel UHD, 540p scene, no anti-aliasing | 8.14 fps | 8.60 fps |
+
+The first two rows are one run each; the last two are the mean of two runs each on an earlier head of the
+change. In the first row the GPU's readback time went from 8.0 ms a frame to 0, with 92 copies a frame left
+out. On the Intel UHD the gain is about half of what the copies cost, and the launcher picks Vulkan for that
+GPU anyway.
+
+Checked with the setting off and on: car pictures after an upgrade and a repaint were byte-identical on both
+GPUs, a saved photo at render scale 2 looked the same, and switching the mode and the setting while driving
+worked. With the setting on, a saved photo on the GTX showed the scene, and Vulkan on the Intel UHD ran with
+none of the new log lines. Not checked on Windows: Big Shot, the online photo, replay movies and the damage
+picture (by the code they are copied every time, as before). No AMD card was tested.
+
+Two faults turned up during these runs. Neither is caused by this change: both also happen with the setting
+off. A saved photo can show the "TAKING PHOTO" box, or be black when the shader cache is cold (#1300). On
+the Intel UHD with Direct3D 12 the graphics device is sometimes lost in free roam (#1299): 4 of 10 sessions
+with the setting off and 2 of 19 with it on, too few to say that the change makes it rarer.
+
+`d3d12_readback_skip_repeats = false` in `forza.toml` brings the copy for every resolve back; it can be
+switched while the game runs. `forza.log` counts the copies into guest memory, the copies recorded on the
+GPU and the ones left out, at 1 and each power of two, and every 600 frames while `fh1_gpu_profile` is on.
+Two test aids are read once at the start and are never for play: `FORZA_TEST_D3D12_READBACK_LOG` (a line per
+resolve readback of up to four memory ranges) and `FORZA_TEST_D3D12_READBACK_SKIP_BARRIER=1`.
+
+Pinned at `5440213`, ReIGlue main at #123's merge commit. Over `f6659c1` it brings 1540. ReIGlue's own list
+now counts 276 commits.

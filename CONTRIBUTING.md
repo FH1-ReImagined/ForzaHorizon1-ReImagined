@@ -54,7 +54,9 @@ work gets in. The details live in `docs/` (start with `docs/PROJECT.md`).
   (`tools/tu_address_map.py`, `docs/dlc.md`). Both builds must compile.
 - **Launcher** code is in `launcher/` (`docs/launcher.md`), with unit tests in
   `launcher/test_*.py`. Long work never runs on the GUI thread, and errors stay visible with
-  the log path.
+  the log path. `python3 tools/run_launcher_tests.py` runs the tests in a scratch home folder (CI does too); a test
+  file that uses the launcher's settings, log or data folder starts with `import isolated_home`, so it never touches
+  your own.
 - **Server**: the Forza Live server is its own repository,
   [FH1-ReImagined/forza-live](https://github.com/FH1-ReImagined/forza-live), checked out here as the `server/` submodule
   (`git clone --recurse-submodules`, or `git submodule update --init` in an existing clone).

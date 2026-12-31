@@ -11,8 +11,8 @@ and exits before the game itself starts. That run also writes the shader pack (R
 which later starts take instead of translating again (the Advanced setting vulkan_shader_pack turns
 it off). The game uses a pack only when it was written by its own build for its exact configuration.
 
-It is offered again when the result no longer fits: another graphics driver (the driver cache files
-of the last prebuild are gone: the SDK deletes those of an earlier driver), another launcher, list or
+It is offered again when the result no longer fits: the last prebuild's driver cache files are
+gone or the Vulkan pipeline cache UUID changed at the same path, another launcher, list or
 GPU plugin, or a graphics setting that selects other pipeline stores (split scene/HUD rendering,
 output size, render scale, render target path, API), or the shader pack it wrote is gone.
 
@@ -31,9 +31,13 @@ import json
 import math
 import os
 import re
+import stat
+import struct
 import subprocess
 import tempfile
 import time
+from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from . import TITLE_ID, __version__, cleanenv, paths
@@ -65,6 +69,7 @@ D3D12_STALL_LIMIT = 10 * 60
 D3D12_EXIT_LIMIT = 120
 STOP_GRACE = 10     # seconds between asking the game to end and killing it
 PACK_SETTING = "vulkan_shader_pack"
+DRIVER_SETTING = "vulkan_store_pipeline_cache"
 PACK_LINE = "Vulkan shader pack: wrote "
 # Arguments that choose which pipeline stores the game uses (and so what a prebuild built).
 STORE_ARGS = ("--gpu_backend", "--render_target_path_vulkan", "--fh1_upscaler",
@@ -171,29 +176,83 @@ def store_key(plan) -> dict:
     return {name[2:]: _arg(plan.argv, name) for name in STORE_ARGS if _arg(plan.argv, name) is not None}
 
 
-def _toml_setting(plan, name):
-    from .config import parse_toml
+def _toml_settings(plan):
+    from .config import flatten, parse_toml
     try:
-        return parse_toml(getattr(plan, "toml_text", "") or "").get(name)
+        return flatten(parse_toml(getattr(plan, "toml_text", "") or ""))
     except ValueError:
+        return {}
+
+
+def _plugin_flag(argv, name):
+    # The Vulkan plugin registers after cvar::Init. It takes the last pending
+    # --name=value, --name or --no-name, never a separate positional value.
+    option = "--" + name
+    for arg in reversed(argv):
+        if arg == option:
+            return "true"
+        if arg == "--no-" + name:
+            return "false"
+        if str(arg).startswith(option + "="):
+            return str(arg).split("=", 1)[1]
+    return None
+
+
+def _plugin_bool(value):
+    return "true" if value in ("true", "1", "yes") else "false"  # rex::string::from_string<bool>
+
+
+def _setting(plan, name, settings=None):
+    """Game precedence for the prebuild and its status check, including run_game's environment changes."""
+    flag = name in ("fh1_scene_720p_native_hud", PACK_SETTING, DRIVER_SETTING)
+    value = _plugin_flag(plan.argv, name) if flag else _arg(plan.argv, "--" + name)
+    if value is None:
+        variable = "REX_" + name.upper()
+        value = getattr(plan, "env", {}).get(variable)
+        if value is None and variable not in getattr(plan, "unset", ()):
+            value = os.environ.get(variable)
+        if value is None:
+            value = (_toml_settings(plan) if settings is None else settings).get(name)
+    if value is None:
         return None
+    text = str(value).lower() if isinstance(value, bool) else str(value)
+    return _plugin_bool(text) if flag else text.strip()
+
+
+def vulkan_store_key(plan) -> dict:
+    """Use the same store settings for the prebuild record and the Vulkan file lookup."""
+    settings = _toml_settings(plan)
+    key = {}
+    for option in STORE_ARGS:
+        name = option[2:]
+        value = _setting(plan, name, settings)
+        if value is not None:
+            key[name] = value
+    return key
+
+
+def _cache_on(plan, name):
+    return _setting(plan, name) != "false"
 
 
 def shader_pack_on(plan) -> bool:
-    """The game's vulkan_shader_pack for this plan: on unless the command line or forza.toml turns it off."""
-    value = _arg(plan.argv, "--" + PACK_SETTING)
-    if value is None:
-        value = _toml_setting(plan, PACK_SETTING)
-    if value is None or isinstance(value, bool):
-        return value is not False
-    return str(value).strip().lower() not in ("false", "0", "no", "off")
+    return _cache_on(plan, PACK_SETTING)
+
+
+def _vulkan_cache_dirs(plan, name):
+    # Check the selected split size first. With nine sizes its two folders can
+    # both sort past the limit of sixteen. Keep the bounded scan for other layouts.
+    root = cache_root(plan)
+    selected = [store.parent.parent / name for store in vulkan_stores(plan)]
+    others = sorted(root.glob(f"fh1-live-*/*/shaders/{name}"))
+    return list(dict.fromkeys([root / "shaders" / name, *selected, *others]))[:17]
 
 
 def pack_files(plan, since=None) -> list:
     """The shader packs under the cache root (the main cache's, and split rendering's two), relative to
     it; since: only those written from that time on (a little slack for coarse file times)."""
     root, out = cache_root(plan), []
-    for d in [root / "shaders" / "translated"] + sorted(root.glob("fh1-live-*/*/shaders/translated"))[:16]:
+    for d in _vulkan_cache_dirs(plan, "translated"):
         try:
             for p in sorted(d.glob(f"{TITLE_ID}.*.vk.xspv")):
                 if since is None or p.stat().st_mtime >= since - 2.0:
@@ -203,18 +262,8 @@ def pack_files(plan, since=None) -> list:
     return out
 
 
-def _setting(plan, name):
-    """A game setting for this plan as a string: the command line's, else forza.toml's, else None."""
-    value = _arg(plan.argv, "--" + name)
-    if value is None:
-        value = _toml_setting(plan, name)
-        if isinstance(value, bool):
-            value = "true" if value else "false"
-    return None if value is None else str(value).strip()
-
-
 def uses_vulkan(plan) -> bool:
-    """The Direct3D 12 backends (and ReGPU) are chosen in forza.toml, the command line can override it."""
+    """Whether this launch selects Vulkan."""
     return (_setting(plan, "gpu_backend") or "vulkan") == "vulkan"
 
 
@@ -403,11 +452,63 @@ def _sha1(path: Path) -> str:
     return _SHA1_MEMO[key]
 
 
+def _vulkan_driver_prefix(plan, log_file, index=None):
+    """The device the SDK opened, which can differ from the requested index or vendor."""
+    from .game import session_roll, session_start
+    # The selection precedes "Initializing shader storage", outside _log_tail.
+    first = session_roll(plan) or log_file
+    try:
+        with open(first, "rb") as f:
+            f.seek(session_start(plan, first))
+            startup = f.read(32768)
+    except (OSError, TypeError):
+        return ""
+    if index is not None and b"Vulkan device chosen by the creation hook" in startup:
+        return ""  # OpenXR can override an explicit index.
+    devices = re.findall(rb"Vulkan device in use: (\d+): [^\r\n]+ \(vendor 0x([0-9A-Fa-f]{4,8}), "
+                         rb"device 0x([0-9A-Fa-f]{4,8}),", startup)
+    if len(devices) != 1 or (index is not None and devices[0][0] != index.encode("ascii")):
+        return ""
+    _, vendor, device = devices[0]
+    return f"{TITLE_ID}-{int(vendor, 16):08X}-{int(device, 16):08X}-"
+
+
+def _vulkan_request(plan):
+    settings = _toml_settings(plan)
+    return {"gpu_vendor": (_setting(plan, "gpu_vendor", settings) or "").lower(),
+            "vulkan_device": _setting(plan, "vulkan_device", settings) or "-1"}
+
+
+def vulkan_play(plan):
+    """The stamp and explicit device confirmed by this Play. Keep only in memory for this launcher."""
+    from .game import log_is_current, log_path_of
+    if getattr(plan, "vr", False):
+        return None
+    if getattr(plan, "relaunch_toml", None) is not None:
+        if not plan.relaunch_toml:
+            return None   # no reliable request for the restarted process
+        plan = replace(plan, toml_text=plan.relaunch_toml)
+    if (not uses_vulkan(plan) or not _cache_on(plan, DRIVER_SETTING)
+            or _setting(plan, "vr_mode") not in (None, "", "off")):
+        return None
+    request = _vulkan_request(plan)
+    index = request["vulkan_device"]
+    if not re.fullmatch("[0-9]+", index) or not log_is_current(plan):
+        return None
+    stamp = prebuild_dir(plan) / STAMP_NAME
+    version = _file_id(stamp)
+    if version:
+        prefix = _vulkan_driver_prefix(plan, log_path_of(plan), index)
+        if prefix:
+            return stamp, version, request, prefix
+    return None
+
+
 def driver_files(plan) -> list:
     """The SDK's driver pipeline cache files (<title>-<vendor>-<device>-<driver>-<versions>.vkpc) under
     the cache root: their names change with the GPU and its driver."""
     root, out = cache_root(plan), []
-    for d in [root / "shaders" / "local"] + sorted(root.glob("fh1-live-*/*/shaders/local"))[:16]:
+    for d in _vulkan_cache_dirs(plan, "local"):
         try:
             out += sorted(str(p.relative_to(root)) for p in d.glob(f"{TITLE_ID}-*.vkpc"))
         except OSError:
@@ -415,11 +516,49 @@ def driver_files(plan) -> list:
     return out
 
 
+def _device_drivers(files, stores, prefix):
+    # Other GPUs' files survive in the same folder. Use only an unambiguous
+    # match for the device the SDK opened, independently for each active store.
+    if not isinstance(prefix, str) or not re.fullmatch(TITLE_ID + r"-[0-9A-F]{8}-[0-9A-F]{8}-", prefix):
+        return {}
+    matches = [f for f in files if f.parent.parent in stores and f.parent.name == "local"
+               and f.name.startswith(prefix)]
+    counts = Counter(f.parent for f in matches)
+    return {f.parent: f for f in matches if counts[f.parent] == 1}
+
+
+def _driver_uuid(path):
+    """Return (pipelineCacheUUID, entry count) from ReIGlue's 64-byte driver_cache_file.h header."""
+    try:
+        if path.suffix != ".vkpc" or not stat.S_ISREG(path.lstat().st_mode):
+            return None
+        with path.open("rb", buffering=0) as f:
+            size = os.fstat(f.fileno()).st_size
+            header = f.read(64)
+    except OSError:
+        return None
+    if len(header) != 64 or size > (512 << 20):
+        return None
+    magic, version, vendor, device, driver, abi, uuid, count, checksum = struct.unpack("<8sIIIIQ16sQQ", header)
+    if (magic != b"FH1VKPC\0" or version not in (2, 3) or
+            path.name != f"{TITLE_ID}-{vendor:08X}-{device:08X}-{driver:08X}-{abi:016X}.vkpc"):
+        return None
+    # Each 24-byte record has a payload larger than its 32-byte Vulkan header.
+    # Format 3 can reference an earlier payload after the first record.
+    minimum = 64 + 24 * count + 33 * (count if version == 2 else min(count, 1))
+    if not minimum <= size <= 64 + count * (24 + (16 << 20)):
+        return None
+    value = 14695981039346656037  # driver_cache_file::Checksum (FNV-1a)
+    for byte in header[:56]:
+        value = ((value ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return (uuid.hex(), count) if value == checksum else None
+
+
 def identity(plan, list_file=None) -> dict:
     """What a prebuild depends on, apart from the driver."""
     list_file = list_file or list_path()
     return {"launcher": __version__, "list": _sha1(list_file) if list_file else "",
-            "plugin": _file_id(plugin_file(plan)), "stores": store_key(plan)}
+            "plugin": _file_id(plugin_file(plan)), "stores": vulkan_store_key(plan)}
 
 
 def d3d12_identity(plan, path, vendor="") -> dict:
@@ -528,18 +667,21 @@ SCENE_RATIOS = {"smaa": 1.0, "dlaa": 1.0, "quality": 1.5, "balanced": 1.7, "dlss
                 "fsr3_native": 1.0, "fsr3_quality": 1.5, "fsr3_balanced": 1.7, "fsr3_performance": 2.0}
 
 
-def vulkan_stores(plan) -> list:
+def vulkan_stores(plan, settings=None) -> list:
     """The files where the game stores its Vulkan pipelines with these settings (the SDK's InitializeShaderStorage):
     one for each render target path; with split scene/HUD rendering (fbo only) two for each output size and scene
     scale. Empty when the scene scale of the upscaling mode is not known."""
     root = cache_root(plan)
-    fsi = _setting(plan, "render_target_path_vulkan") == "fsi"
-    folders, mode = [root], _setting(plan, "fh1_upscaler") or "off"
-    if not fsi and (mode != "off" or (_setting(plan, "fh1_scene_720p_native_hud") or "").lower() == "true"):
+    if settings is None:
+        settings = vulkan_store_key(plan)
+    fsi = settings.get("render_target_path_vulkan") == "fsi"
+    folders, mode = [root], settings.get("fh1_upscaler") or "off"
+    split_hud = settings.get("fh1_scene_720p_native_hud") == "true"
+    if not fsi and (mode != "off" or split_hud):
         try:
-            width = int(_setting(plan, "fh1_output_width") or 2560)
-            height = int(_setting(plan, "fh1_output_height") or 1440)
-            scale = (int(_setting(plan, "fh1_native_scene_scale") or 1) if mode == "off"
+            width = int(settings.get("fh1_output_width") or 2560)
+            height = int(settings.get("fh1_output_height") or 1440)
+            scale = (int(settings.get("fh1_native_scene_scale") or 1) if mode == "off"
                      else math.ceil(height / SCENE_RATIOS[mode] / 720))
         except (KeyError, ValueError):
             return []
@@ -566,18 +708,55 @@ def card_state(cfg, game) -> tuple:
         return "unavailable", "Build the game first."
     try:
         state = status(status_plan(cfg, game), build_problem(cfg), vendor=cfg.gpu_vendor(),
-                       recommend_first=cfg.d3d12_for_intel_driver())
+                       recommend_first=cfg.d3d12_for_intel_driver(),
+                       last_play=getattr(cfg, "last_vulkan_play", None))
         # An Intel Vulkan driver the launcher warns about: the step would start the game on it, and it can crash there.
         return ("none", "") if state[0] == "recommended" and cfg.intel_vulkan_warning() else state
     except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
         return "unavailable", str(e)
 
 
-def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tuple:
+def _vulkan_overrides(settings):
+    # Compare both old (command line only) and new stamps by effective value.
+    # The SDK's default render target path is the empty string, which selects FBO.
+    defaults = {"gpu_backend": "vulkan", "render_target_path_vulkan": "fbo", "fh1_upscaler": "off",
+                "fh1_scene_720p_native_hud": "false", "fh1_native_scene_scale": "1",
+                "fh1_output_width": "2560", "fh1_output_height": "1440", "resolution_scale": "1",
+                "draw_resolution_scale_x": "1", "draw_resolution_scale_y": "1"}
+    values = dict(settings)
+    if values.get("render_target_path_vulkan") == "":
+        del values["render_target_path_vulkan"]
+    if "fh1_scene_720p_native_hud" in values:
+        values["fh1_scene_720p_native_hud"] = _plugin_bool(values["fh1_scene_720p_native_hud"])
+    # Like vulkan_stores, ignore a saved split size when using the main cache.
+    # An upscaler chooses the scene size itself, but still uses the output size.
+    mode = values.get("fh1_upscaler", "off")
+    if mode == "off" and values.get("fh1_scene_720p_native_hud") != "true":
+        for name in ("fh1_output_width", "fh1_output_height", "fh1_native_scene_scale"):
+            values.pop(name, None)
+    elif isinstance(mode, str) and mode in SCENE_RATIOS:
+        values.pop("fh1_native_scene_scale", None)
+    return {k: v for k, v in values.items() if v != defaults.get(k)}
+
+
+def _missing_store_files(files, stores, selected=None):
+    # UI and scene are separate caches, even if their filenames match. Only
+    # require folders the prebuild recorded, as a run can write just one.
+    active = [f for f in files if f.parent.parent in stores]
+    if active:
+        if selected:
+            active = [f for f in active if f == selected.get(f.parent, f)]
+        return {f.parent for f in active} != {f.parent for f in active if f.is_file()}
+    # Unknown layout or a fallback to native rendering. Keep the old check.
+    return bool(files) and not any(f.is_file() for f in files)
+
+
+def status(plan, build_problem_text="", vendor="", recommend_first=False, last_play=None) -> tuple:
     """(state, text): 'unavailable', 'none' (never prebuilt here), 'recommended' (the same on Vulkan (#1258) unless
     played(), and on Direct3D 12 with recommend_first: see d3d12_status), 'stale' (offer it again: the text says
     why) or 'done'. 'rebuild' when the game's build is missing or out of date (build_problem).
-    vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it)."""
+    vendor: the graphics card chosen in Settings (Direct3D 12's render target path depends on it).
+    last_play: vulkan_play's observation from the last successful Play, if available."""
     if build_problem_text:
         return "rebuild", build_problem_text
     which = backend(plan)
@@ -595,24 +774,56 @@ def status(plan, build_problem_text="", vendor="", recommend_first=False) -> tup
     if not stamp:
         return ("none", VULKAN_PLAYED) if played(plan) else ("recommended", VULKAN_FIRST)
     now = identity(plan, lst)
-    if stamp.get("stores") != now["stores"]:
+    old = stamp.get("stores")
+    if not isinstance(old, dict) or _vulkan_overrides(old) != _vulkan_overrides(now["stores"]):
         return "stale", "Your graphics settings changed since the last prebuild."
     if stamp.get("list") != now["list"] or stamp.get("launcher") != now["launcher"] \
             or stamp.get("plugin") != now["plugin"]:
         return "stale", "The launcher or the game was updated since the last prebuild."
-    files = stamp.get("driver") or []
     root = cache_root(plan)
-    if files and not any((root / f).is_file() for f in files):
-        return "stale", "Your graphics driver changed since the last prebuild."
-    packs = [f for f in stamp.get("packs") or [] if (root / f).is_file()]
-    if shader_pack_on(plan) and stamp.get("packs") is not None:
+    stores = {store.parent.parent for store in vulkan_stores(plan, now["stores"])}
+    drivers = [root / f for f in stamp.get("driver") or []]
+    if drivers and _cache_on(plan, DRIVER_SETTING):
+        device = stamp.get("driver_device")
+        selected = {}
+        request = _vulkan_request(plan)
+        if isinstance(device, dict) and device.get("request") == request:
+            selected = _device_drivers(drivers, stores, device.get("prefix"))
+        elif last_play and isinstance(device, dict) and isinstance(device.get("request"), dict):
+            # An index alone doesn't identify a device. Trust only the matching Play's final
+            # selection, and never compare a different GPU's file to the prebuild's UUID.
+            path, version, played_request, prefix = last_play
+            if (request == played_request and prefix != device.get("prefix")
+                    and device["request"].get("vulkan_device") not in (None, request["vulkan_device"])
+                    and path == prebuild_dir(plan) / STAMP_NAME and version == _file_id(path)):
+                recorded = _device_drivers(drivers, stores, device.get("prefix"))
+                found = {f.parent for f in drivers if f.parent in recorded and f.name.startswith(prefix)
+                         and f.is_file()}
+                if recorded.keys() - found:
+                    return "stale", "The last prebuild has no matching cache for the Vulkan device you played on."
+        if _missing_store_files(drivers, stores, selected):
+            return "stale", "Your graphics driver changed since the last prebuild."
+        if selected and isinstance(device.get("uuids"), dict):
+            populated = device.get("populated")
+            for path in selected.values():
+                name = str(path.relative_to(root))
+                old_uuid = device["uuids"].get(name)
+                if isinstance(old_uuid, str) and re.fullmatch("[0-9a-f]{32}", old_uuid):
+                    current, count = _driver_uuid(path) or (None, None)
+                    if current and current != old_uuid:
+                        return "stale", "The Vulkan driver cache changed since the last prebuild."
+                    if count == 0 and isinstance(populated, list) and name in populated:
+                        return "stale", "A Vulkan driver cache from the last prebuild is now empty."
+    packs = [root / f for f in stamp.get("packs") or []]
+    pack_on = shader_pack_on(plan)
+    if pack_on and stamp.get("packs") is not None:
         # A prebuild of this launcher with the pack on lists what it wrote; with the pack off, none.
         if not stamp.get("pack_on", True):
             return "stale", "Prebuild again to keep the translated shaders (Advanced setting turned on)."
-        if stamp.get("packs") and not packs:
+        if _missing_store_files(packs, stores):
             return "stale", "The translated shaders of the last prebuild were deleted."
     return "done", (f"{stamp.get('pipelines', 0):,} pipelines ready"
-                    + (", their shaders translated" if packs and shader_pack_on(plan) else "")
+                    + (", their shaders translated" if packs and pack_on else "")
                     + (f", built in {stamp['seconds']:.0f} s" if stamp.get("seconds") else "") + ".")
 
 
@@ -780,8 +991,11 @@ def run_game(plan, progress=None, cancelled=None, log=print, poll=0.25, d3d12=No
                 translated += int(line.split(PACK_LINE, 1)[1].split("(", 1)[1].split(" ", 1)[0])
         except (IndexError, ValueError):
             pass
-    return {"seconds": seconds, "pipelines": created, "parts": part, "translated": translated,
-            "started": started_at}
+    result = {"seconds": seconds, "pipelines": created, "parts": part, "translated": translated,
+              "started": started_at}
+    if d3d12 is None and _cache_on(plan, DRIVER_SETTING):
+        result["driver_prefix"] = _vulkan_driver_prefix(plan, log_file)
+    return result
 
 
 def _written_since(log_file, started_at, slack=2.0) -> bool:
@@ -817,18 +1031,39 @@ def _log_tail(log_file, max_bytes=256 * 1024, start=0):
     return lines[starts[-1]:] if starts else lines
 
 
+def _save_stamp(plan, backend, stamp):
+    # Two launchers can finish prebuilding for the same cache. Give each writer its own temporary file.
+    from .config import _atomic_write
+    _atomic_write(prebuild_dir(plan) / STAMP_NAMES[backend], json.dumps(stamp, indent=1, sort_keys=True))
+
+
 def write_stamp(plan, result: dict, files: dict):
     pack_on = shader_pack_on(plan)
-    stamp = dict(identity(plan), driver=driver_files(plan), pipelines=result.get("pipelines", 0),
+    stamp = dict(identity(plan), driver=driver_files(plan) if _cache_on(plan, DRIVER_SETTING) else [],
+                 pipelines=result.get("pipelines", 0),
                  listed=files.get("pipelines", 0), shaders=files.get("shaders", 0),
                  seconds=round(result.get("seconds", 0), 1), time=int(time.time()), pack_on=pack_on,
                  packs=pack_files(plan, result.get("started")) if pack_on else [],
                  translated=result.get("translated", 0))
-    d = prebuild_dir(plan)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / (STAMP_NAME + ".new")
-    tmp.write_text(json.dumps(stamp, indent=1, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, d / STAMP_NAME)
+    # Keep the full list for older launchers and for a changed adapter request.
+    if stamp["driver"] and result.get("driver_prefix"):
+        prefix = result["driver_prefix"]
+        root = cache_root(plan)
+        stores = {store.parent.parent for store in vulkan_stores(plan, stamp["stores"])}
+        selected = _device_drivers([root / f for f in stamp["driver"]], stores, prefix)
+        # A successful run can itself leave an empty store. Only a later loss of all entries
+        # warrants another prebuild. Normal play can grow or shrink a cache.
+        uuids, populated = {}, []
+        for path in selected.values():
+            header = _driver_uuid(path)
+            if header:
+                name = str(path.relative_to(root))
+                uuids[name], count = header
+                if count:
+                    populated.append(name)
+        stamp["driver_device"] = {"prefix": prefix, "request": _vulkan_request(plan), "uuids": uuids,
+                                  "populated": populated}
+    _save_stamp(plan, "vulkan", stamp)
 
 
 def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
@@ -841,11 +1076,7 @@ def write_d3d12_stamp(plan, path, vendor, result: dict, seeded: dict):
     stamp = dict(d3d12_identity(plan, path, vendor), pipelines=result.get("pipelines", 0),
                  added=seeded.get("added", 0), seconds=round(result.get("seconds", 0), 1),
                  time=int(time.time()), d3dscache=caches)
-    d = prebuild_dir(plan)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / (STAMP_NAMES["d3d12"] + ".new")
-    tmp.write_text(json.dumps(stamp, indent=1, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, d / STAMP_NAMES["d3d12"])
+    _save_stamp(plan, "d3d12", stamp)
 
 
 def seed_d3d12(cfg, game, plan, path, status_cb=None, cancelled=None, log=print) -> dict:

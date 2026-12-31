@@ -7,17 +7,20 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forza_launcher import build_env, datafolder, fan_dlc, game, installer
+import isolated_home  # noqa: E402,F401
+from forza_launcher import build_env, datafolder, dlccheck, fan_dlc, game, installer
 from forza_launcher.fm4cars import PACKAGE as FM4_CARS
 from test_xcontent import build as build_stfs
 
 try:
+    from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QApplication, QMessageBox
 except ImportError:
     QApplication = None
@@ -494,9 +497,11 @@ class Notices(unittest.TestCase):
         build_env.forget_tools()
         self.addCleanup(build_env.forget_tools)
         for p in (patch("forza_launcher.paths.config_dir", return_value=self.root),
-                  patch.object(build_env, "_detect_tools", return_value=build_env.Tools())):
+                  patch.object(build_env, "_detect_tools", return_value=build_env.Tools()),
+                  patch.object(dlccheck, "_manifest", side_effect=lambda: (self.known_files, {}))):
             p.start()
             self.addCleanup(p.stop)
+        self.known_files = {}       # the packages here are stand-ins, without the real ones' files
         add_official(self.home)
         add_package(self.home, FM4_CARS, "Forza Motorsport 4 cars", 64800)
         cfg = Config(self.root / "launcher.json")
@@ -526,6 +531,135 @@ class Notices(unittest.TestCase):
         self.assertTrue(self.win.play.fan_dlc.isHidden())
         self.assertTrue(self.win.setup.fan_dlc.isHidden())
         self.assertTrue(self.win.setup.dlcinstalled.isHidden())
+
+    def look(self):
+        """The player opens Setup, then Play."""
+        self.win.show_page(1)
+        self.win.show_page(0)
+        self.settle()
+
+    def job(self, bar, msg):
+        """Starts a Setup job that does nothing; returns what ends it."""
+        class Job(QObject):
+            progress, status, done = Signal(float, str), Signal(str), Signal(bool, str)
+            running = False
+
+            def start(self):
+                self.running = True
+
+            def isRunning(self):
+                return self.running
+
+        setup, job = self.win.setup, Job()
+        setup._start(job, bar, None, msg)
+
+        def end():
+            job.running = False
+            setup._finished(True, "Done")
+        return end
+
+    def half_installed(self):
+        zipmount = "Media/DLCZips/zipmount.xml"
+        self.known_files = {OFFICIAL[0]: {zipmount.lower(): (zipmount, 4, "x"), "media/b.zip": ("Media/b.zip", 9, "y")}}
+
+    def test_a_pack_with_a_part_of_its_files_is_not_simply_installed(self):
+        self.look()
+        self.assertEqual(self.win.setup.c2.badge.text(), "3 installed")
+        self.half_installed()
+        self.look()
+        play, setup = self.win.play, self.win.setup
+        self.assertEqual(setup.c2.badge.text(), "3 installed, 1 not complete")
+        self.assertFalse(setup.dlcinstalled.isHidden())
+        self.assertIn(f"{install_dlc.KNOWN_NAMES[OFFICIAL[0]]}: 1 of its 2 files is missing", setup.dlcinstalled.text())
+        self.assertIn("1 not complete: install again in Setup", play.r_dlc.detail.text())
+        (dlc_root(self.home) / "00000002" / OFFICIAL[0] / "Media" / "b.zip").write_bytes(b"123456789")
+        self.look()
+        self.assertEqual(setup.c2.badge.text(), "3 installed")
+        self.assertTrue(setup.dlcinstalled.isHidden())
+        self.assertNotIn("not complete", play.r_dlc.detail.text())
+
+    def test_a_pack_without_its_header_is_named_on_both(self):
+        header = dlc_root(self.home) / "Headers" / "00000002" / (OFFICIAL[0] + ".header")
+        header.rename(self.root / "away.header")
+        self.look()
+        play, setup = self.win.play, self.win.setup
+        self.assertEqual(setup.c2.badge.text(), "3 installed, 1 without a header")
+        self.assertIn(f"no .header file:\n- {install_dlc.KNOWN_NAMES[OFFICIAL[0]]}", setup.dlcinstalled.text())
+        self.assertNotIn("not complete", setup.dlcinstalled.text())
+        self.assertIn("1 without a header: install again in Setup", play.r_dlc.detail.text())
+
+    def test_the_check_runs_off_the_window_and_not_at_every_refresh(self):
+        threads = []
+        real = dlccheck.installed_state
+
+        def check(home):
+            threads.append(threading.current_thread())
+            return real(home)
+
+        with patch.object(dlccheck, "installed_state", check):
+            self.look()
+            self.assertTrue(threads)
+            self.assertNotIn(threading.main_thread(), threads)
+            count = len(threads)
+            for _ in range(3):
+                self.refresh()
+                self.win.settings.changed.emit()
+                self.settle()
+            self.assertEqual(len(threads), count)
+            other = self.root / "other"
+            other.mkdir()
+            self.win.cfg.advanced["data_root"] = str(other)     # the packs of another data folder
+            self.refresh()
+            self.assertEqual(len(threads), count + 1)
+
+    def test_a_check_that_fails_does_not_stop_the_window(self):
+        with patch.object(dlccheck, "installed_state", side_effect=PermissionError(13, "Permission denied")), \
+                patch("forza_launcher.paths.log_error"):
+            self.look()
+        self.assertEqual(self.win.setup.c2.badge.text(), "3 installed")
+        self.assertNotIn("not complete", self.win.play.r_dlc.detail.text())
+
+    def test_nothing_is_said_while_packs_are_written(self):
+        self.half_installed()
+        self.look()
+        play, setup = self.win.play, self.win.setup
+        self.assertIn("1 not complete", setup.c2.badge.text())
+
+        for bar, msg, writes in ((setup.bar2, setup.msg2, True), (setup.bar0, setup.msg0, True),
+                                 (setup.bar4, setup.msg4, False)):
+            end = self.job(bar, msg)
+            for _ in range(2):      # at once, and when the pages are opened during the job
+                self.assertEqual("not complete" in setup.c2.badge.text(), not writes)
+                self.assertEqual("not complete" in setup.dlcinstalled.text(), not writes)
+                self.assertEqual("not complete" in play.r_dlc.detail.text(), not writes)
+                self.look()
+            end()
+            self.settle()
+            self.assertIn("1 not complete", setup.c2.badge.text())
+            self.assertIn("1 not complete", play.r_dlc.detail.text())
+
+    def test_a_check_that_saw_the_packs_half_written_is_not_shown(self):
+        setup = self.win.setup
+        go, began = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        seen = []
+
+        def check(home):
+            seen.append(home)
+            if len(seen) == 1:
+                began.set()
+                go.wait(10)
+                return [(OFFICIAL[0], "half")], []
+            return [], []
+
+        with patch.object(dlccheck, "installed_state", check):
+            setup.check_dlc()
+            self.assertTrue(began.wait(10))
+            self.job(setup.bar2, setup.msg2)()      # Install DLC began and ended meanwhile
+            go.set()
+            self.settle()
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(setup.c2.badge.text(), "3 installed")
 
     def test_the_pack_is_named_on_play_and_setup_and_moved_out(self):
         add_fan(self.home)

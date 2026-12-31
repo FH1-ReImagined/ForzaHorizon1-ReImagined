@@ -19,6 +19,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import builder, cli, datafolder, paths, prepare  # noqa: E402
 
 NANDU = "p-ñandú été"
@@ -603,8 +604,11 @@ class CommandLineErrors(unittest.TestCase):
         """--dry-run prints the data folder's path: into a pipe in the Windows code page a Cyrillic folder ended it
         with an encoding error."""
         from forza_launcher import game
+        home = Path(self.tmp.name)      # --dry-run reads this copy's launcher.json, and may save it
         for platform, calls in (("win32", 1), ("linux", 0)):
             with self.subTest(platform=platform), redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.object(paths, "config_dir", return_value=home / "config"), \
+                    mock.patch.object(paths, "standard_data_home", return_value=home / "data"), \
                     mock.patch.object(sys, "platform", platform), mock.patch.object(cli, "utf8_stdio") as utf8, \
                     mock.patch.object(game, "find_game", return_value=(None, ["\u0418\u0433\u0440\u044b"])):
                 self.assertEqual(cli.dry_run(), 1)
