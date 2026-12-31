@@ -36,6 +36,7 @@
 #include "../platform/ffcb_ring.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "../platform/hud_overlay.h"
 
 #include <rex/cvar.h>
 #include <rex/ppc/context.h>
@@ -66,6 +67,7 @@ REXCVAR_DEFINE_BOOL(cockpit_gauges_lit, false, "Display",
 extern "C" REX_FUNC(OriginalDrawCarModel);
 extern "C" REX_FUNC(OriginalDrawModelNow);
 extern "C" REX_FUNC(OriginalSetHeadLightAmount);
+
 
 namespace {
 namespace gauges = forza::cockpit_gauges;
@@ -206,8 +208,7 @@ extern "C" REX_FUNC(DrawModelNow) {
   // The HUD command buffer ring's apply (sub_8249E0E0): a buffer with no recording, or one the
   // HUD worker is recording, is not replayed (the replay would read guest 0x4; #582,
   // ffcb_wake.cpp). A replay that goes ahead keeps the worker's Begin of that slot waiting until
-  // it returns, on every way out of this function (covered by reading only: no test builds this
-  // file; tools/test_ffcb_wake.py drives SkipEmptyReplay and EndReplay directly).
+  // it returns, on every way out of this function.
   struct RingReplay {
     bool on = false;
     ~RingReplay() {
@@ -228,6 +229,10 @@ extern "C" REX_FUNC(DrawModelNow) {
   // A D3D flush point of the native renderer's host device layer (native_device.cpp).
   forza::native_device::FlushScope native_flush(forza::native_device::kPointRunCommandBuffer,
                                                 ctx, base);
+												
+  if (forza::DrivingHudHidden() &&
+      forza::ShouldHideDrivingHudCommandBuffer()) return;
+	  
 #endif
   if (!draw_model_now) {
     OriginalDrawModelNow(ctx, base);

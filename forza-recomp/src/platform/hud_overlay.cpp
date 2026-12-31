@@ -8,6 +8,7 @@
 #include "benchmark.h"
 #include <rex/cvar.h>
 #include <string_view>
+#include <rex/ui/keybinds.h>
 
 #include <imgui.h>
 #include <rex/logging.h>
@@ -31,6 +32,9 @@ REXCVAR_DEFINE_STRING(forza_performance_overlay, "off", "Display",
       return value == "off" || value == "fps" || value == "graph";
     })
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_STRING(hud_hide_key, "F11", "Display",
+                      "Key that toggles driving HUD visibility");
 
 namespace forza {
 namespace {
@@ -87,6 +91,10 @@ class HudInput final : public rex::ui::WindowListener {
     std::lock_guard lock(mutex_);
     return active_ == owner ? input_.Take() : HudKeys{};
   }
+  bool KeysActive() {
+    std::lock_guard lock(mutex_);
+    return active_ != SIZE_MAX;
+  }
   void OnLostFocus(rex::ui::UISetupEvent&) override {
     std::lock_guard lock(mutex_);
     input_.Enable(active_ != SIZE_MAX);
@@ -138,7 +146,7 @@ class PerformanceDialog final : public rex::ui::ImGuiDialog {
  protected:
   void OnDraw(ImGuiIO& io) override {
     const int mode = mode_.load();
-    if (!mode) return;
+    if (!mode || forza::DrivingHudHidden()) return;
     std::array<float, PerformanceHistory::kCapacity> ms;
     size_t count;
     double fps;
@@ -376,6 +384,15 @@ void ConfigurePerformanceFont(ImFontAtlas* atlas) {
   }
 }
 
+void InstallHudHideKey() {
+  if (const std::string key = REXCVAR_GET(hud_hide_key); !key.empty()) {
+    rex::ui::RegisterBind("bind_hud_hide", key, "Toggle driving HUD visibility", [] {
+      const bool hidden = ToggleDrivingHudHidden();
+      REXLOG_INFO("Driving HUD {}", hidden ? "hidden" : "visible");
+    });
+  }
+}
+
 void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_context,
                 rex::ui::Window* window) {
   if (!window || hud_input.load()) return;
@@ -430,4 +447,15 @@ HudKeys HudTakeKeys(SocialHudOwner owner) {
   auto* input = hud_input.load();
   return input ? input->Take(size_t(owner)) : HudKeys{};
 }
+
+std::atomic<bool> driving_hud_hidden{false};
+
+bool ToggleDrivingHudHidden() {
+  bool previous = driving_hud_hidden.load(std::memory_order_relaxed);
+  while (!driving_hud_hidden.compare_exchange_weak(
+      previous, !previous, std::memory_order_relaxed)) {
+  }
+  return !previous;
+}
+		
 } // namespace forza

@@ -34,6 +34,10 @@ namespace forza::render_hold {
   void WorkerWaitBegin() { ++begins; }
   void WorkerWaitEnd() { ++ends; }
 }
+inline bool hud_hidden = false;
+namespace forza {
+bool DrivingHudHidden() { return hud_hidden; }
+}
 '''
 TESTS = r'''
 uint8_t memory[65536]{};
@@ -143,6 +147,7 @@ constexpr uint32_t render=wakeptr-0x1A0C;
 #endif
 extern "C" REX_FUNC(OriginalFfcbConsume) {
   ++native_consumes; const uint32_t r=ctx.r3.u32;
+  CHECK(forza::ShouldHideDrivingHudCommandBuffer() == hud_hidden);
   if(throwing) throw 7;
   if(nested && depth==0) {
     ++depth;auto inner=Context(object+0x2000);FfcbConsume(inner,base);--depth;
@@ -157,7 +162,13 @@ extern "C" REX_FUNC(OriginalFfcbConsume) {
 int main(int argc,char** argv) {
   const char* mode=argc>1?argv[1]:"missing";Init(object);Init(object+0x2000);
   auto c=Context();
-  if(!std::strcmp(mode,"ready")) {
+  if (!std::strcmp(mode, "hud-hidden")) {
+    hud_hidden = true;
+    signaled[0] = true;
+    FfcbConsume(c, memory);
+    CHECK(native_consumes == 1);
+    CHECK(!forza::ShouldHideDrivingHudCommandBuffer());
+  } else if (!std::strcmp(mode, "ready")) {
     signaled[0]=true;FfcbConsume(c,memory);CHECK(c.r3.u32==1 && taken==1 && wake_calls==0 && raw_calls==1);
     // One held-pass pause per consume, in both builds (#582: not again for a slot taken before).
     CHECK(forza::render_hold::begins==1 && forza::render_hold::ends==1);
@@ -596,7 +607,7 @@ int main(int argc,char** argv) {
   std::printf("%s: %s\n",mode,failures?"FAIL":"PASS");return failures?2:0;
 }
 '''
-MODES = ('ready', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
+MODES = ('ready', 'hud-hidden', 'missing', 'set-race', 'error', 'other-status', 'wrap-reuse',
          'nested', 'throw', 'unrelated', 'held-pass', 'disabled', 'deadline')
 # Title Update 4 only (#582).
 TU4_MODES = ('guards-off', 'unfillable', 'fillable', 'worker-park', 'replay', 'replay-off',

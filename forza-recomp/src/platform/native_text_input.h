@@ -20,6 +20,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
     down_.clear();
     high_surrogate_ = 0;
   }
+
   HudKeys Take() {
     std::lock_guard lock(mutex_);
     auto out = std::exchange(keys_, {});
@@ -28,9 +29,9 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   }
   void OnKeyDown(rex::ui::KeyEvent& e) override {
     std::lock_guard lock(mutex_);
-    if (!active_) return;
     using Key = rex::ui::VirtualKey;
     const auto key = e.virtual_key();
+    if (!active_) return;
     RecordSocialKeyboardInput();
     down_.insert(key);
     ++keys_.key_frames;
@@ -77,6 +78,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   bool active_ = false;
   HudKeys keys_;
   std::set<rex::ui::VirtualKey> down_;
+  std::set<rex::ui::VirtualKey> held_;
   char16_t high_surrogate_ = 0;
 };
 } // namespace forza

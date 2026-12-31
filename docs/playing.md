@@ -136,6 +136,7 @@ tools/run_forza.sh 120        # a two-minute test run; logs in ${XDG_RUNTIME_DIR
   or Enter) to join, Back + B or Escape to ignore (that player's invites stay hidden for 2
   minutes), or let it go away after 20 s. The picker lists your friends online first, then
   everyone else online.
+  Press F11 (hud_hide_key in forza.toml, default F11) to toggle the driving HUD and performance overlay; clear hud_hide_key to disable the shortcut.
   **Friends (#92):** the server keeps your friends list; the game's friends list (who is
   online, what they are doing, joining a friend's game) shows only your friends. Press `F8`
   (`live_friends_key` in `forza.toml`) or hold the left stick press (`F` with `mnk_mode`)

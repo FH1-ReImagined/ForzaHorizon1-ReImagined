@@ -129,6 +129,7 @@ class ForzaApp : public rex::ReXApp {
       });
     });
     forza::InstallFriendsKey();
+	forza::InstallHudHideKey();
     cursor_idle_ = std::make_unique<forza::CursorIdle>(window(), drawer);
     auto_pause_ = std::make_unique<forza::auto_pause::WindowObserver>(window());
   }
