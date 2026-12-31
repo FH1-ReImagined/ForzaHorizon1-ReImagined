@@ -8,6 +8,7 @@
 #include "benchmark.h"
 #include <rex/cvar.h>
 #include <string_view>
+#include <rex/ui/keybinds.h>
 
 #include <imgui.h>
 #include <rex/logging.h>
@@ -31,6 +32,9 @@ REXCVAR_DEFINE_STRING(forza_performance_overlay, "off", "Display",
       return value == "off" || value == "fps" || value == "graph";
     })
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+REXCVAR_DEFINE_STRING(hud_hide_key, "F11", "Display",
+                      "Key that toggles driving HUD visibility");
 
 namespace forza {
 namespace {
@@ -87,14 +91,12 @@ class HudInput final : public rex::ui::WindowListener {
     std::lock_guard lock(mutex_);
     return active_ == owner ? input_.Take() : HudKeys{};
   }
-  bool Held(rex::ui::VirtualKey key) { return input_.Held(key); }
   bool KeysActive() {
     std::lock_guard lock(mutex_);
     return active_ != SIZE_MAX;
   }
   void OnLostFocus(rex::ui::UISetupEvent&) override {
     std::lock_guard lock(mutex_);
-    input_.ClearHeld();  // releases are lost while unfocused
     input_.Enable(active_ != SIZE_MAX);
   }
   void OnClosing(rex::ui::UIEvent&) override {
@@ -102,7 +104,6 @@ class HudInput final : public rex::ui::WindowListener {
     window_ = nullptr;
     requested_.fill(false);
     active_ = SIZE_MAX;
-    input_.ClearHeld();
     input_.Enable(false);
   }
  private:
@@ -356,36 +357,6 @@ private:
 };
 BenchmarkDialog *benchmark_dialog = nullptr;
 
-class HudVisibilityHotkey final : public rex::ui::WindowInputListener, public rex::ui::WindowListener {
-	public:
-	void OnKeyDown(rex::ui::KeyEvent& e) override {
-		using Key = rex::ui::VirtualKey;
-		if (e.virtual_key() != Key::kF11) return;
-		
-		e.set_handled(true);
-		if (f11_down_) return;
-		
-		f11_down_ = true;
-		const bool hidden = forza::ToggleDrivingHudHidden();
-		REXLOG_INFO("Driving HUD {}", hidden ? "hidden" : "visible");
-	}
-	
-	void OnKeyUp(rex::ui::KeyEvent& e) override {
-		using Key = rex::ui::VirtualKey;
-		if (e.virtual_key() != Key::kF11) return;
-		f11_down_ = false;
-		e.set_handled(true);
-	}
-	
-	void OnLostFocus(rex::ui::UISetupEvent&) override {
-		f11_down_ = false;
-	}
-	
-	private:
-	bool f11_down_ = false;
-};
-HudVisibilityHotkey hud_visibility_hotkey;
-
 SocialHudMailbox social_mailbox;
 // The window owns its listener registrations for the lifetime of the game.
 std::atomic<HudInput*> hud_input{nullptr};
@@ -413,12 +384,19 @@ void ConfigurePerformanceFont(ImFontAtlas* atlas) {
   }
 }
 
+void InstallHudHideKey() {
+  if (const std::string key = REXCVAR_GET(hud_hide_key); !key.empty()) {
+    rex::ui::RegisterBind("bind_hud_hide", key, "Toggle driving HUD visibility", [] {
+      const bool hidden = ToggleDrivingHudHidden();
+      REXLOG_INFO("Driving HUD {}", hidden ? "hidden" : "visible");
+    });
+  }
+}
+
 void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_context,
                 rex::ui::Window* window) {
   if (!window || hud_input.load()) return;
   hud_input.store(new HudInput(app_context, *window));
-  window-> AddListener(&hud_visibility_hotkey);
-  window->AddInputListener(&hud_visibility_hotkey, SIZE_MAX);
   if (!drawer) return;
   performance = new PerformanceDialog(drawer, app_context);
   performance->Update();
@@ -469,27 +447,15 @@ HudKeys HudTakeKeys(SocialHudOwner owner) {
   auto* input = hud_input.load();
   return input ? input->Take(size_t(owner)) : HudKeys{};
 }
-bool HudKeyHeld(rex::ui::VirtualKey key) {
-  auto* input = hud_input.load();
-  return input && input->Held(key);
-}
-bool HudKeysActive() {
-  auto* input = hud_input.load();
-  return input && input->KeysActive();
-}
 
-namespace {
-		std::atomic<bool> hidden{false};
-	}
-	
-	bool DrivingHudHidden() {
-		return hidden.load(std::memory_order_relaxed);
-	}
-	bool ToggleDrivingHudHidden() {
-		bool previous = hidden.load(std::memory_order_relaxed);
-		while (!hidden.compare_exchange_weak(previous, !previous, std::memory_order_relaxed)) {
-		}
-		return !previous;
-	}
+std::atomic<bool> driving_hud_hidden{false};
+
+bool ToggleDrivingHudHidden() {
+  bool previous = driving_hud_hidden.load(std::memory_order_relaxed);
+  while (!driving_hud_hidden.compare_exchange_weak(
+      previous, !previous, std::memory_order_relaxed)) {
+  }
+  return !previous;
+}
 		
 } // namespace forza

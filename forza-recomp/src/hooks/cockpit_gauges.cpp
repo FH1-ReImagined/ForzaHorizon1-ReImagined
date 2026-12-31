@@ -35,6 +35,7 @@
 #include "../platform/ffcb_ring.h"
 #include "../platform/guest_addr.h"
 #include "../platform/guest_memory.h"
+#include "../platform/hud_overlay.h"
 
 #include <rex/cvar.h>
 #include <rex/ppc/context.h>
@@ -66,9 +67,6 @@ extern "C" REX_FUNC(OriginalDrawCarModel);
 extern "C" REX_FUNC(OriginalDrawModelNow);
 extern "C" REX_FUNC(OriginalSetHeadLightAmount);
 
-namespace forza {
-bool ShouldHideDrivingHudCommandBuffer();
-}
 
 namespace {
 namespace gauges = forza::cockpit_gauges;
@@ -221,7 +219,6 @@ extern "C" REX_FUNC(DrawModelNow) {
     ring_replay.on = true;
   }
 #endif
-  if (forza::ShouldHideDrivingHudCommandBuffer()) return;
   FORZA_D3D_TRACE_SCOPE(DrawModelNow);  // RunCommandBuffer in the D3D trace
   FORZA_LIST_TRACE_RUN();               // and in the list trace
 #if FORZA_TU4
@@ -230,6 +227,10 @@ extern "C" REX_FUNC(DrawModelNow) {
   // A D3D flush point of the native renderer's host device layer (native_device.cpp).
   forza::native_device::FlushScope native_flush(forza::native_device::kPointRunCommandBuffer,
                                                 ctx, base);
+												
+  if (forza::DrivingHudHidden() &&
+      forza::ShouldHideDrivingHudCommandBuffer()) return;
+	  
 #endif
   if (!draw_model_now) {
     OriginalDrawModelNow(ctx, base);

@@ -20,16 +20,7 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
     down_.clear();
     high_surrogate_ = 0;
   }
-  // Held physical keys are tracked whether or not an editor is active, so a
-  // free camera can read them on every platform without OS key polling.
-  bool Held(rex::ui::VirtualKey key) {
-    std::lock_guard lock(mutex_);
-    return held_.count(key) != 0;
-  }
-  void ClearHeld() {
-    std::lock_guard lock(mutex_);
-    held_.clear();
-  }
+
   HudKeys Take() {
     std::lock_guard lock(mutex_);
     auto out = std::exchange(keys_, {});
@@ -40,7 +31,6 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
     std::lock_guard lock(mutex_);
     using Key = rex::ui::VirtualKey;
     const auto key = e.virtual_key();
-    held_.insert(key);
     if (!active_) return;
     RecordSocialKeyboardInput();
     down_.insert(key);
@@ -59,7 +49,6 @@ class NativeTextInput final : public rex::ui::WindowInputListener {
   }
   void OnKeyUp(rex::ui::KeyEvent& e) override {
     std::lock_guard lock(mutex_);
-    held_.erase(e.virtual_key());
     if (active_) { down_.erase(e.virtual_key()); ++keys_.key_frames; }
     // An underlying listener may have seen the press before the editor opened.
   }

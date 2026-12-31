@@ -2,8 +2,8 @@
 #pragma once
 
 #include "native_social_hud.h"
-#include <rex/ui/virtual_key.h>
 #include <string>
+#include <atomic>
 
 struct ImFontAtlas;
 
@@ -18,6 +18,8 @@ namespace forza {
 // ForzaApp::OnCreateDialogs.
 void InstallHud(rex::ui::ImGuiDrawer* drawer, rex::ui::WindowedAppContext& app_context,
                 rex::ui::Window* window);
+				
+void InstallHudHideKey();
 
 // Passive performance overlay: Off / FPS / FPS with frame-time history.
 void ConfigurePerformanceFont(ImFontAtlas* atlas);
@@ -41,12 +43,18 @@ struct HudKeys {
 bool NativeTextKeys(bool active);  // Window input for a guest-rendered keyboard; never opens a host dialog.
 HudKeys TakeNativeTextKeys();
 // A physical key currently held, from the window's own key events (any platform).
-bool HudKeyHeld(rex::ui::VirtualKey key);
+/* bool HudKeyHeld(rex::ui::VirtualKey key);
 // Whether a native editor owns the keyboard right now (its keys are text, not shortcuts).
-bool HudKeysActive();
+bool HudKeysActive(); */
 void HudWantKeys(SocialHudOwner owner, bool on);  // any thread
 HudKeys HudTakeKeys(SocialHudOwner owner);
 
-bool DrivingHudHidden();
+extern std::atomic<bool> driving_hud_hidden;
+
+inline bool DrivingHudHidden() {
+  return driving_hud_hidden.load(std::memory_order_relaxed);
+}
+
 bool ToggleDrivingHudHidden();
+bool ShouldHideDrivingHudCommandBuffer();
 }  // namespace forza
