@@ -151,13 +151,16 @@ class Literal(unittest.TestCase):
             box.setText(text)
             return box.findChild(QLabel, "qt_msgbox_label").sizeHint().height()
 
+        def same_lines(rich, plain):   # rich and plain lines may round to heights a pixel apart (Windows' font)
+            self.assertAlmostEqual(rich, plain, delta=QLabel().fontMetrics().height() // 2)
+
         three = "<b>x</b> one\r\ntwo\r\nthree"
-        self.assertEqual(label_height(literal(three), Qt.AutoText), label_height(three, Qt.PlainText))
-        self.assertEqual(box_height(literal(three), Qt.AutoText), box_height(three, Qt.PlainText))
+        same_lines(label_height(literal(three), Qt.AutoText), label_height(three, Qt.PlainText))
+        same_lines(box_height(literal(three), Qt.AutoText), box_height(three, Qt.PlainText))
         self.assertEqual(label_height(literal(three), Qt.AutoText), label_height(literal(three.replace("\r\n", "\n")), Qt.AutoText))
         self.assertEqual(shown(literal(three)), three.replace("\r\n", "\n"))
         lone = "<b>x</b> one\rtwo\rthree"   # a lone CR: three lines, as a message box shows it plain
-        self.assertEqual(box_height(literal(lone), Qt.AutoText), box_height(lone, Qt.PlainText))
+        same_lines(box_height(literal(lone), Qt.AutoText), box_height(lone, Qt.PlainText))
 
     def test_the_label_helper_is_plain_and_link_labels_stay_rich(self):
         from forza_launcher.ui.mods_page import GUIDE_LINK, _link_label
