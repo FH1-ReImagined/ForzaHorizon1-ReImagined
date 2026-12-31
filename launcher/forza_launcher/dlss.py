@@ -79,9 +79,27 @@ def card_name(cfg) -> str:
         return ""
 
 
+# The names of the DLSS modes, as the game's Graphics screen shows them (graphics_menu_save.h's ModeLabel).
+MODE_LABELS = {"quality": "DLSS Quality", "balanced": "DLSS Balanced", "dlss": "DLSS Performance"}
+
+
 def supported(cfg) -> bool:
     """Whether this PC can use DLSS and DLAA: an NVIDIA card not known to lack RTX."""
     return cfg.gpu_vendor() == gpu.NVIDIA and not card_cannot_run_dlss(card_name(cfg))
+
+
+def offered_in_game(cfg) -> bool:
+    """Whether the game's Graphics screen offers DLSS's rows at Play: Vulkan as the start runs it (ReGPU chosen but
+    not in the build falls back to Vulkan, game._build_plan) with the DLSS runtime the launcher sets up
+    (graphics_menu.cpp, DlssOffered with FORZA_DLSS_RUNTIME; antialiasing.configure_runtime passes it on
+    Windows), on a card that runs it."""
+    from . import ingame
+    if not (paths.IS_WINDOWS and supported(cfg) and ingame._start_backend(cfg, cfg.settings)[0] == "vulkan"):
+        return False
+    try:
+        return ready(cfg)
+    except Exception:
+        return False
 
 
 def unsupported_reason(cfg) -> str:
@@ -163,8 +181,7 @@ def configure(cfg, env, args, notes, write=True):
     env["FORZA_DLSS_STATUS_FILE"] = str(status)
     args += [f"--fh1_upscaler={mode}", "--gpu_backend=vulkan", f"--resolution={resolution}", f"--resolution_scale={scale}",
              f"--fh1_output_width={width}", f"--fh1_output_height={height}"]
-    label = {"quality": "DLSS Quality", "balanced": "DLSS Balanced", "dlss": "DLSS Performance",
-             "dlaa": "DLAA"}[mode]
+    label = {**MODE_LABELS, "dlaa": "DLAA"}[mode]
     notes.append(f"{label}: {resolution} output and native {resolution} UI. " +
                  ("Output-sized NGX input." if mode == "dlaa" else
                   "NVIDIA selects the DLSS input; the scene raster rounds up to an integer scale."))
