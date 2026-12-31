@@ -596,8 +596,18 @@ is refused before any download. That covers CMake's compiler check object while 
 P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
 characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
 and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
-themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
-characters below P without them, which this count does not cover.
+themselves. DLC files are deeper, up to about 180 characters below P, so in a P of more than about 80 characters
+some pass the limit. This count leaves them out because nothing that is held to the limit opens them: Install DLC,
+the launcher's other DLC copies and its check at Play use `\\?\` paths, and so does the game, from ReIGlue 1810 on
+([#1283](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/1283)). A game built before that does not
+find those files. An Install DLC before it could not write them either while `LongPathsEnabled` is off (Windows'
+default): after an update from such a version, install the packs again. With it on they were written, and nothing
+has to be installed again. A pack that such an Install DLC left with a part of its files is shown as not complete on
+Setup's DLC card and on Play (`dlccheck.incomplete`: names and sizes against the list of the known packs);
+**Install DLC** again completes it. A pack without its `.header` file, in the list or not, is shown as that and no
+more. Install DLC writes that file last, and a reinstall removes the old one first. The check runs off the window's
+thread when Play or Setup is opened and after a job (`SetupPage.check_dlc`), and says nothing while a job writes the
+packs or about a file it cannot read.
 
 ### RecompLauncher and portable mode (#1012)
 
