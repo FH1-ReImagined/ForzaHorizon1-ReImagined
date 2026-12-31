@@ -2111,6 +2111,9 @@ game was told that some files of an installed DLC pack do not exist, and crashed
 On Windows 11 (GeForce GTX 1650 Ti, Vulkan, long paths off) a build with this change drove Rally Heats to the
 finish from a data folder of 104 characters, where 0.5.0 crashes, and played as before from a short one. That
 build had 1630 but not 1820. Direct3D 12 was not run. A run with this pin follows on Windows before the merge.
+On Linux (Radeon RX 9060 XT, Vulkan) the game was run with this pin: it saves and loads, logs no new warning or
+error against `79ee134`, and a frame in photo mode takes as long at the same number of draws (+0.4 %, standard
+error 1.0 %).
 A file that is there but cannot be opened is now logged once, on every system
 (`Cannot open host file`). Install DLC needs its own half of the fix ([launcher.md](launcher.md)).
 
