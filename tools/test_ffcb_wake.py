@@ -162,14 +162,13 @@ extern "C" REX_FUNC(OriginalFfcbConsume) {
 int main(int argc,char** argv) {
   const char* mode=argc>1?argv[1]:"missing";Init(object);Init(object+0x2000);
   auto c=Context();
-if (!std::strcmp(mode, "hud-hidden")) {
-  hud_hidden = true;
-  signaled[0] = true;
-  FfcbConsume(c, memory);
-  CHECK(native_consumes == 1);
-  CHECK(!forza::ShouldHideDrivingHudCommandBuffer());
-} else if (!std::strcmp(mode, "ready")) {
-  if(!std::strcmp(mode,"ready")) {
+  if (!std::strcmp(mode, "hud-hidden")) {
+    hud_hidden = true;
+    signaled[0] = true;
+    FfcbConsume(c, memory);
+    CHECK(native_consumes == 1);
+    CHECK(!forza::ShouldHideDrivingHudCommandBuffer());
+  } else if (!std::strcmp(mode, "ready")) {
     signaled[0]=true;FfcbConsume(c,memory);CHECK(c.r3.u32==1 && taken==1 && wake_calls==0 && raw_calls==1);
     // One held-pass pause per consume, in both builds (#582: not again for a slot taken before).
     CHECK(forza::render_hold::begins==1 && forza::render_hold::ends==1);
