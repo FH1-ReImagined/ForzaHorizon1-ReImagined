@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from test_ugc import thumbnail, package
 from forza_launcher import ugc
 try:

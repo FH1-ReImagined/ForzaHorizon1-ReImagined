@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import schema
 from forza_launcher.config import Config, render_toml
 

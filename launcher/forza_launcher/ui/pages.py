@@ -10,8 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QHBo
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder, errors,
-               fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
+from .. import (GITHUB_URL, PRIVACY_URL, PUBLIC_SERVER, __version__, browser, build_env, builder, datafolder,
+               dlccheck, errors, fan_dlc, game, installer, paths, pins, shader_prebuild, vcruntime, vr)
 from ..config import Config
 from . import theme, workers
 from .challenges_card import ChallengesCard
@@ -302,6 +302,17 @@ class PlayPage(QWidget):
         self.clock_notice.setVisible(bool(text))
         self.clock_guide.setVisible(bool(text))
 
+    def show_dlc(self):
+        """The DLC row; what is wrong with the packs comes from Setup's check."""
+        n = game.installed_dlc(self.cfg)
+        setup = getattr(self.window, "setup", None)     # not there yet while the window is built
+        wrong = dlccheck.state_summary(*setup.dlc_state()) if setup is not None else ""
+        self.r_dlc.set(None if self.fan_dlc.packages or wrong or not n else True,
+                       f"{n} DLC package(s) installed" +
+                       (f" · {wrong}: install again in Setup" if wrong else "") +
+                       (" · a fan-made pack that stops Single Player loading" if self.fan_dlc.packages else "")
+                       if n else "None installed (optional): add them in Setup.")
+
     def refresh(self):
         if sys.platform == "linux" and self._clock_probe is None and time.monotonic() - self._clock_checked > 5:
             from .. import deck_clock
@@ -336,12 +347,8 @@ class PlayPage(QWidget):
                               " · Ready to play (tuning unavailable)" if tuning_needs_build else " · Ready to play"))
         else:
             self.r_build.set(False if state != "partial" else None, detail + " Open Setup and press Build.")
-        n = game.installed_dlc(cfg)
         self.fan_dlc.refresh()
-        self.r_dlc.set(None if self.fan_dlc.packages or not n else True,
-                       f"{n} DLC package(s) installed" +
-                       (" · a fan-made pack that stops Single Player loading" if self.fan_dlc.packages else "")
-                       if n else "None installed (optional): add them in Setup.")
+        self.show_dlc()
         mode = cfg.online["mode"]
         self.r_online.set(True, {
             "public": "Public server",
@@ -522,6 +529,8 @@ class SetupPage(QWidget):
         self.task = None
         self._probes = {}   # key -> Probe running off the GUI thread (#124)
         self._probe_done = set()   # keys already probed: an answer that cannot be cached is not asked again
+        self._dlc_state = None     # (data folder, dlccheck.installed_state) of the last check of the installed packs
+        self._dlc_again = False    # they may have changed since the check that runs now began
         self._dlc_snapshot = None
         self._dlc_error = None     # (folder, message) of a DLC folder that cannot be read
         self.fail = {}   # last failure shown per message label, kept until the next run (refresh() must not wipe it)
@@ -855,19 +864,7 @@ class SetupPage(QWidget):
             self.dlclist.setText("")
         self.dlcwarning.setText(warning)
         self.dlcwarning.setVisible(bool(warning))
-        n = game.installed_dlc(cfg)
-        odd = fan_dlc.unrecognized(cfg.data_home())
-        self.fan_dlc.refresh([p for p in odd if p.fan])
-        home = cfg.data_home()
-        wrong = fan_dlc.header_mismatches(home)
-        other = "\n\n".join(t for t in (fan_dlc.unknown_text([p for p in odd if not p.fan]),
-                                        fan_dlc.mismatch_text(wrong, home)) if t)
-        self.dlcinstalled.setText(other)
-        self.dlcinstalled.setVisible(bool(other))
-        note = fan_dlc.short_text(fan_dlc.short_names(home))
-        self.dlcnote.setText(note)
-        self.dlcnote.setVisible(bool(note))
-        self.c2.set_badge(f"{n} installed" if n else "Optional", True if n and not odd and not wrong else None)
+        self.show_dlc()
         state, detail = builder.build_status(cfg.data_home(), cfg["tu_package"])
         label_for = {"built": ("Built", True), "stale": ("Rebuild needed", None), "partial": ("Unfinished", None),
                      "none": ("Not built", None), "nosource": ("Missing sources", False)}[state]
@@ -890,6 +887,69 @@ class SetupPage(QWidget):
         self.go3.setEnabled(not busy and have)
         self._refresh_prebuild(busy)
         self._pkg_kind()
+
+    def show_dlc(self):
+        """What is installed, on the DLC card."""
+        home = self.cfg.data_home()
+        n = game.installed_dlc(self.cfg)
+        odd = fan_dlc.unrecognized(home)
+        self.fan_dlc.refresh([p for p in odd if p.fan])
+        wrong = fan_dlc.header_mismatches(home)
+        partial, bare = self.dlc_state()
+        other = "\n\n".join(t for t in (dlccheck.incomplete_text(partial), dlccheck.without_header_text(bare),
+                                        fan_dlc.unknown_text([p for p in odd if not p.fan]),
+                                        fan_dlc.mismatch_text(wrong, home)) if t)
+        self.dlcinstalled.setText(other)
+        self.dlcinstalled.setVisible(bool(other))
+        note = fan_dlc.short_text(fan_dlc.short_names(home))
+        self.dlcnote.setText(note)
+        self.dlcnote.setVisible(bool(note))
+        state = dlccheck.state_summary(partial, bare)
+        self.c2.set_badge((f"{n} installed" + (f", {state}" if state else "")) if n else "Optional",
+                          True if n and not odd and not wrong and not state else None)
+
+    def _writes_packs(self):
+        """Install DLC or the move of the data folder is running: the packs are half written."""
+        return self.task is not None and self._bar in (self.bar0, self.bar2)
+
+    def dlc_state(self):
+        """dlccheck.installed_state of the data folder, for this page and Play, as the last check found it. Nothing
+        is wrong as long as that is not known and while a job writes the packs."""
+        if self._writes_packs():
+            return [], []
+        if self._dlc_state is not None and self._dlc_state[0] == self.cfg.data_home():
+            return self._dlc_state[1]
+        if "installed" not in self._probes:
+            self.check_dlc()
+        return [], []
+
+    def check_dlc(self):
+        """Look at the installed packs again, off the GUI thread: at the start, when Play or Setup is opened, after a
+        job, a move out or a change of the data folder. Not at every refresh(). One check at a time."""
+        if "installed" in self._probes or self._writes_packs():
+            self._dlc_again = True
+            return
+        self._dlc_again = False
+        home = self.cfg.data_home()
+        pr = workers.Probe(lambda: dlccheck.installed_state(home), "check the installed DLC", self)
+        self._probes["installed"] = pr
+
+        def done(value):
+            self._probes.pop("installed", None)
+            pr.deleteLater()
+            if self._dlc_again:
+                self.check_dlc()
+                return
+            self._dlc_state = (home, value or ([], []))     # None: it failed (logged), so nothing is said
+            self._show_dlc_pages()
+        pr.result.connect(done)
+        pr.start()
+
+    def _show_dlc_pages(self):
+        self.show_dlc()
+        play = getattr(self.window, "play", None)
+        if play is not None:
+            play.show_dlc()
 
     def _refresh_prebuild(self, busy):
         g, _looked = game.find_game(self.cfg)
@@ -1074,7 +1134,16 @@ class SetupPage(QWidget):
                 cfg["game_root"] = str(game_dir)
             cfg.advanced["blocked_root"] = ""
             cfg.advanced["data_root_asked"] = True
-            cfg.save()
+            cfg.save()   # writes nothing into either folder's in-game graphics file (the record is the old folder's)
+            # The new folder's file is what the game runs there: taken in (the file wins), said once, and the
+            # Settings page shows it (#1092).
+            take = getattr(self.window, "_import_ingame_graphics", None)
+            if callable(take):
+                take()
+                self.window.settings.rebuild()   # the page also names the folder
+            else:
+                from .. import ingame
+                ingame.import_pending(cfg)
 
         if copy_user or copy_game:
             t = workers.move_task(cur, new, copy_user, copy_game)
@@ -1343,6 +1412,10 @@ class SetupPage(QWidget):
             b.setEnabled(False)
         task.start()
         self.window.set_busy(True)
+        if self._writes_packs():
+            self._dlc_state = None
+            self._dlc_again = True      # a check that runs now has seen the packs half written
+            self._show_dlc_pages()
 
     def _set_status(self, s):
         self._last = (s, self._last[1])
@@ -1398,6 +1471,7 @@ class SetupPage(QWidget):
         build_env.forget_tools()   # a build or download may have changed what is installed
         self._dlc_error = None
         self._probe_done.clear()
+        self.check_dlc()
         self.refresh()
         self.changed.emit()
         if failed and blocked:

@@ -190,11 +190,19 @@ SDK_COMMIT=bd833a2ab69d305f99ddf57418fc38ffec8af93d  # nightly 0.10.0.24 (nightl
 # #141, #144, #145): a Direct3D 12 shader test aid (off unless FORZA_TEST_DXBC_SWITCH is set), failure-path
 # and diagnostics fixes and the opt-in interlock path's 2x coverage: no change at default settings.
 # and 1260 (ReIGlue #94): macOS only, the Saving Content backdrop (no change elsewhere).
-# The pin is ReIGlue main at #94's merge commit (1590 since 4f53094; the ten above since 8ee7503).
+# and 1630 (ReIGlue #133): Vulkan: ambient occlusion (off by default) leaves the picture as it is when its
+# depth input is smaller than the scene, instead of reading outside it.
+# and 1820 (ReIGlue #149): both renderers: a texture that is destroyed reads its memory watches under the
+# lock (a crash seen only with a test switch of an unmerged change).
+# and 1810 (ReIGlue #147): Windows: files whose full path is 260 characters or longer open: the Rally
+# pack in a deep data folder (#1283).
+# and 1830 (ReIGlue #150): Direct3D 12: NVIDIA cards get the control flow of guest shaders as if-chains,
+# as Intel cards already do (the green cockpit, #1235; the glass of the player's car, #1256).
+# The pin is ReIGlue main at #150's merge commit (1830 since 92490dd).
 # A reviewed full commit can be pinned before a maintainer publishes a tag.
 # When a tag is supplied, its target must still match this immutable commit.
 REIGLUE_TAG=
-REIGLUE_COMMIT=413fc0268492d34316deec012d3790c56e7b7179  # test only: ReIGlue #123 head (1540 with the UAV barrier above 1x, on ReIGlue main 43d3388), a compile check; do not merge
+REIGLUE_COMMIT=64b2af87c9544d0bbc3ae2f064dca9c9f62a27f9  # test only: ReIGlue #123 head (1540 on ReIGlue main f6659c1), a compile check; do not merge
 REIGLUE_URL="${REIGLUE_URL:-https://github.com/FH1-ReImagined/ReIGlue}"
 NIGHTLY="${REXSDK_NIGHTLY:-$HOME/rexglue-sdk-nightly/0.10.0.24/linux-amd64}"
 SRC="${REXSDK_SRC:-$HOME/rexglue-sdk-src-forza/sdk}"

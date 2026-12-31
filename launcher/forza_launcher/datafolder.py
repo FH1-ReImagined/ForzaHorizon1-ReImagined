@@ -886,9 +886,19 @@ def dlc_offers(root) -> set:
 
 
 def dlc_without_header(root) -> list:
-    """Packages under `root` that have no Headers/00000002/<name>.header (the game may not count them)."""
+    """Packages under `root` that have no Headers/00000002/<name>.header (the game may not count them). Not a
+    package whose header cannot be looked at now (access denied, a read error): nothing is known about it."""
     h = Path(root) / DLC_DIR / "Headers" / "00000002"
-    return sorted(n for n in dlc_packages(root) if not (h / (n + ".header")).is_file())
+    out = []
+    for name in sorted(dlc_packages(root)):
+        try:
+            if not stat.S_ISREG(os.stat(h / (name + ".header")).st_mode):
+                out.append(name)
+        except (FileNotFoundError, NotADirectoryError):
+            out.append(name)
+        except OSError:
+            pass
+    return out
 
 
 def dlc_moved_out(root) -> set:

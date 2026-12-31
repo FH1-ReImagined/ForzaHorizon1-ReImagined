@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated_home  # noqa: E402,F401
 
 from forza_launcher import gpu, schema  # noqa: E402
 from forza_launcher.config import Config, render_toml  # noqa: E402

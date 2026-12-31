@@ -17,6 +17,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import ed25519, live_auth, web_account  # noqa: E402
 
 KEY = bytes(range(16)).hex().upper()

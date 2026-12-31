@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import isolated_home  # noqa: E402,F401
 from forza_launcher import build_env, config, fh2ffworld, game, schema  # noqa: E402
 from forza_launcher.config import (Config, flatten, import_toml, old_launcher_toml, parse_toml, render_toml,  # noqa: E402
                                    scalar_text, toml_value, validate_extras, write_toml)

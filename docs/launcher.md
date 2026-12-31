@@ -268,8 +268,20 @@ the same setting, the later save wins. A window that changed nothing does not wr
 that is missing or not valid JSON at that moment is written whole, as is the file of a launcher alone (the write
 itself is atomic as before). On Windows, a read or the rename that fails because the other launcher has the file
 open at that instant is tried again for up to 0.2 s; a file that stays unreadable is written whole, as before.
-There is no lock: two saves within the same few milliseconds can still lose one of them. The pages that show a
-setting are not redrawn when the window takes a newer value.
+There is no lock: two saves within the same few milliseconds can still lose one of them. The Settings page's rows show
+a setting the window takes over at once (`Config.on_settings_merged`, `SettingsPage.show_taken_in`), so no row shows a
+value the next start does not run, and a change made at that moment goes on top of it (`Config.merged_settings`); what is not a row of that page (the Setup page's folders, the Controls page's
+bindings, the Profile and Advanced fields that are no `forza.toml` key) is not redrawn until it is built again.
+
+**A row stores only what the player entered there.** An editable list or a text field says that its editing is over
+whenever it loses the keyboard focus, also when another window comes to the front or the page is rebuilt. The row
+compares the value with the one it last showed or stored (`SettingRow.shown`) and stores it only when it is another one,
+so a value taken in underneath (a Save in the game, another window, a preset) is never undone by a row that still had
+the focus. Code that sets a field and stores it itself (Browse, Find profiles, a take-in) updates that value too, so
+going back to the earlier one is a change again. The two editable lists also listen to `activated`: the entry picked
+before a typed value does not move the list's index. A rebuild of the page silences the old editors first; the look after the game's exit changes the rows in
+place, so a value being typed in another row stays. Tests: `RowsShowTheirSettingTests` in
+`launcher/test_ingame_graphics.py`.
 
 **Windows: a data folder whose path has letters outside ASCII** (#1040). The build's code generator (`rexglue.exe`)
 and the game (`forza.exe`) keep paths in the process's ANSI code page. In a folder whose path has a character outside
@@ -596,8 +608,18 @@ is refused before any download. That covers CMake's compiler check object while 
 P) and the depfile ninja reads and deletes beside it (134); in the measured build the deepest object files were 129
 characters below P, xwin 122, the toolchain 116, the SDK 106 and the game 76. The compiler's temporary object files
 and xwin's download cache went to 260-267 characters in all in that run and worked: those tools use extended paths
-themselves. The launcher's own DLC copies go through `\\?\` paths; the game opens DLC files up to about 180
-characters below P without them, which this count does not cover.
+themselves. DLC files are deeper, up to about 180 characters below P, so in a P of more than about 80 characters
+some pass the limit. This count leaves them out because nothing that is held to the limit opens them: Install DLC,
+the launcher's other DLC copies and its check at Play use `\\?\` paths, and so does the game, from ReIGlue 1810 on
+([#1283](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined/issues/1283)). A game built before that does not
+find those files. An Install DLC before it could not write them either while `LongPathsEnabled` is off (Windows'
+default): after an update from such a version, install the packs again. With it on they were written, and nothing
+has to be installed again. A pack that such an Install DLC left with a part of its files is shown as not complete on
+Setup's DLC card and on Play (`dlccheck.incomplete`: names and sizes against the list of the known packs);
+**Install DLC** again completes it. A pack without its `.header` file, in the list or not, is shown as that and no
+more. Install DLC writes that file last, and a reinstall removes the old one first. The check runs off the window's
+thread when Play or Setup is opened and after a job (`SetupPage.check_dlc`), and says nothing while a job writes the
+packs or about a file it cannot read.
 
 ### RecompLauncher and portable mode (#1012)
 
@@ -626,6 +648,7 @@ still updates itself from them.
   `--accept-microsoft-license`. With Visual Studio 2022 and its C++ tools installed, nothing is downloaded.
 - Done when `recompdata/prepared.json` exists; the build folder RecompLauncher may rebuild from is
   `recompdata/game` (`keeps_copy`).
+- `opens` is "launcher": Play opens the launcher window, not the game itself.
 - Play starts `forza-launcher.exe` (`forza-launcher` on Linux) with no arguments: the window opens in this
   copy's data folder. Its first start is a new profile's: the graphics card's preset and the settings recommended
   for the PC, then "Online features" (Classic offline or ReImagined online) before anything goes online. Not when
@@ -633,6 +656,8 @@ still updates itself from them.
   those stay as they are (step 10).
 - Saves: `recompdata/B13EBABEBABEBABE/4D5309C9`, the game's save folder and nothing else. RecompLauncher backs it
   up after each session and can sync it to your RecompLauncher account.
+- `system`: what the PC needs, as under "Requirements" in the README, with 18 GB of disk when the build tools are
+  downloaded.
 
 **Your online identity is not in it.** `live_identity.txt` (your driver: XUID, gamertag and signing key) stays where
 the game writes it, `Documents\forza\4D5309C9` on Windows and `~/.local/share/forza/4D5309C9` on Linux, outside the
@@ -1649,8 +1674,9 @@ clamped to 30 or 60 to 240, and never above what the PC-specs warnings accept (3
 low/mid graphics card). If the rate cannot be read it uses 60 and says so in the launcher log. The game only ever
 sees a number. Qt lists the primary screen first and the rest in the system's order; SDL may order three or more
 monitors differently, in which case the label shows the rate of the monitor Qt calls that number. The in-game
-Graphics menu saves the frame rate it was started with every time; if that is the resolved rate, Match display
-stays, and any other rate chosen in the menu replaces it. Tests: `launcher/test_match_display.py`.
+Graphics menu stores the frame rate only when it was changed there (#1092), so a rate saved there replaces Match
+display, also when it is the display's rate: it is the player's newer choice and what every start runs. Tests:
+`launcher/test_match_display.py`.
 
 **Battery saver (#140, Linux).** Display > Frame rate > Battery saver: Off (the default), On, or "Auto on battery
 (Steam Deck)". When it applies, Play starts the game at 30 fps and render scale 1 with AMD FSR 1 and Scene
@@ -1670,10 +1696,9 @@ it never applies there. An in-game Graphics Save stores only the rows the player
 [graphics-menu.md](graphics-menu.md)), so battery saver's values reach it only in a row the player changed there,
 with one exception: Upscaling, Anti-aliasing and Output are stored together as the screen shows them when either of the
 first two changed. Battery saver runs FSR 3 as FSR 1, so the screen shows Upscaling Off; if the player then picks SMAA,
-the stored Upscaling Off turns FSR 3 off in the launcher, and at a start Resolution of 1080p and up the stored Output
-sets FSR 3's output to it. At 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default)
-the stored Output sets only Resolution, to 720p, and FSR 3's output stays; an output the screen cannot store (a WxH
-Resolution) is not stored at all. A Save of 0.5.0 and earlier holds every row, so the values battery saver forced at the last start (kept in
+the stored Upscaling Off turns FSR 3 off in the launcher, and the stored Output (the start's Resolution) becomes the
+Resolution preset, 720p at 1280 x 720 (the usual case on a Steam Deck, whose preset leaves Resolution at the default);
+FSR 3's output keeps its value. An output the screen cannot store (a WxH Resolution) is not stored at all. A Save of 0.5.0 and earlier holds every row, so the values battery saver forced at the last start (kept in
 `launcher.json` under `power`) are still not taken from it as the player's choice. Upscaling and Anti-aliasing go
 in together, though: when a Save changed them from what the start ran, all of their values go in, battery saver's
 included, so FSR 3 turned on in the game brings the game's own anti-aliasing, which battery saver had set too, and
@@ -1702,18 +1727,200 @@ undo one for a change that does not conflict (AMD FSR 3 or a DLSS mode after a S
 Upscaling and a separate scene Anti-aliasing method apart, and also put Anti-aliasing back to the game's when the
 Graphics API becomes Direct3D 12 or ReGPU or Ultrawide is turned on, since separate scene AA starts only on Vulkan at
 16:9 (Play refuses it otherwise).
-A game started without the launcher reads the file itself (Title Update 4, not macOS): its rows other than Output,
-Upscaling, MSAA scene resolution and Anti-aliasing replace `forza.toml`'s values for that start, and the command line
-still wins ([graphics-menu.md](graphics-menu.md)). With the launcher nothing changes: Play takes the file in first,
-so `forza.toml` already has those values.
+**One record, two editors (#1092).** `graphics-settings.json` is the one record of the rows the in-game Graphics screen
+owns (Frame rate, Vertical sync, Anisotropic filtering, Expand HUD to ultrawide edges, Performance overlay, Shadow
+softness, Ambient occlusion, Car detail, Lighting, Motion blur, Camera-facing minimap, the five base FOVs, and the
+output, Render scale, Upscaling and Anti-aliasing). The game's Save writes the rows changed there; the launcher writes
+a row when its value of it changes (a Settings row, Reset all settings to defaults, Use the recommended settings for
+this card, a card's preset, the banner's Use recommended, Use Direct3D 12 and Use Vulkan: `ingame.record_changes`,
+from `Config.save`), merged row by row, and at each look at the file (`ingame.import_pending`: at start, before a
+change on the page, Play, Prebuild shaders, the game's exit, a data-folder switch) it writes a change that is still
+waiting. It never deletes the file. These rules hold (tests: `launcher/test_ingame_record.py`, whose `InvariantTests`
+walk each writer, and `launcher/test_ingame_walk.py`, which walks every sequence of launcher changes, buttons, Play,
+game exits, Saves, restarts, data-folder switches, the update from an older launcher and injected failures up to a
+fixed depth and checks the rules after each step):
+
+1. Nothing is written before the launcher has looked at this data folder's file as it is now. The record
+   (`graphics_rows` in launcher.json) keeps the folder and the file's stamp; a file it has not looked at (another
+   data folder, a launcher.json from before whose first look could not read the file) is not written until a look
+   has taken it in. The last check of the file's stamp runs right before the replace, after the new contents are
+   written to a temporary file. A replace is tried once: refused, it means the game has the file open while it
+   Saves, and a retry would land on that Save.
+2. A row is written only with the launcher's value of it, when that value changed since the record (or the file holds
+   another value the launcher replaces by a change of that row, or the take-in at a look completed it: the other row
+   of the pair, the Render scale SMAA runs at, a pair only Play's flags carry that the file lacks). Reset all settings
+   to defaults writes every row: it is the newest change of each.
+3. A look takes in only the rows a Save changed: a row whose value in the file differs from what the launcher last
+   wrote there or took in (a launcher.json of 0.5.0 or before has no record of that, so its first look takes every
+   row of a file that launcher hadn't taken in yet, once; one it took in already keeps the launcher's values). The other rows of the render group (Output, Upscaling, MSAA scene resolution, Anti-aliasing) only
+   decide whether the game's start runs the group: a Save of MSAA scene resolution alone sets Render scale and
+   nothing else. A new Output sets only the setting it stands for after the Save: FSR 3 output resolution with FSR 3,
+   the DLSS output with DLSS, else Resolution preset (an Output of 720p is always Resolution preset's); the other
+   output settings keep their values. The screen stores Output with the pair, so that the next start runs the new
+   mode at the output the Save applied: a pair taken in brings its Output in too, also at the value it had (a pair
+   that stays held, FSR 1 or DLSS on a card without it, brings none, so a launcher change of the Resolution preset
+   stays) (Upscaling Off at Output 4K after FSR 3 at 4K makes the Resolution preset 4K; FSR 3 turned on at Output 1440p
+   makes FSR 3's output 1440p). A value the launcher wrote that is not the player's setting is kept in the record as
+   written for that setting (`written_for`): Play's fallback (FSR Native AA at 720p is written as Game MSAA; at
+   Default or a typed size no render row is written at all; a DLSS mode on a card known not to run it as Upscaling
+   Off) and the pair FSR 3 or DLSS write with their own
+   anti-aliasing while the Anti-aliasing setting holds another method. While the file still holds that value, the
+   row is the launcher's on every path that takes rows in (the look after a Save, at the launcher's start, at once
+   in a save, after a data folder move, a file the game wrote anew), so the setting stays: back at 1440p, FSR Native
+   AA runs again. That holds while the launcher still writes that value for the setting: once it doesn't (1440p
+   again, FSR Native AA runs), a file holding the old value counts as a Save when that row changed, else the
+   launcher's value goes in. Every other row taken back gives the setting it came from; the record checks that at
+   each change of the launcher, also one that writes nothing (FSR Native AA picked at 720p while the file holds Game
+   MSAA already), so the order the settings were set in does not matter.
+   A record of an earlier version of this change (no `written_for`) makes it from its record of the file.
+   A Save's changed value is either what the game's start runs on this PC, and then the launcher takes it in (it is
+   the newer change, and what every start runs), or the start does not apply it here, and then it stays in the file and
+   its row says "In game: ..." with the reason: ReGPU's FSR 1, a DLSS mode or DLAA on a PC without an RTX card on
+   Windows (on one with it, Play sets NVIDIA's runtime up and runs the Save's DLSS), SMAA, FSR Native AA or DLAA on Direct3D 12 or with Ultrawide
+   gameplay, a value the game does not offer. (FSR 3 or DLSS at an Output of 1280 x 720: the screen refuses that
+   rebuild, so a Save never stores it; in a file written by hand, Output 720p sets the Resolution preset and the
+   launcher's FSR 3 or DLSS output goes back into the file, which is what the game's start runs too.) A Save of SMAA while the
+   launcher's Render scale is 4 to 8 is taken in with the Render scale SMAA runs at (the output's: the game's start
+   runs SMAA there whatever MSAA scene resolution says). A number saved under Match display is taken in as that
+   number. The launcher replaces a row of a Save only by a later change of its own that moves what that row holds;
+   for the render rows that includes what Play runs for them (Render scale 4 to 8, a Default or typed Resolution
+   preset, the Graphics API), and a held pair goes only for a change of the launcher's own pair settings. A held pair
+   the start applies again later (Use Vulkan after a Save of SMAA on Direct3D 12, Ultrawide gameplay turned off) is
+   taken in, unless a launcher change of the render rows came after it; the save that takes it in shows it in its
+   rows and says so in the status line, and a look that takes it in (the launcher's start) leaves no row held; a
+   row the group no longer holds for (the pair still held for another reason) keeps no old note. A value the start of the session on record set for itself only (Battery
+   saver's, VR's) is not the player's: the launcher's own value replaces it, the Upscaling and Anti-aliasing pair as
+   one. The record of those values lasts until that session's game has ended and the file as it is then has been
+   taken in, or until the next launcher start (which runs no game yet) has taken the file in; a Save made after
+   that is the player's, also one of 30 fps or 72 fps. A start whose game never runs (the save backup cancelled or
+   failed, the game not starting) puts back the records it found. A record outlives its session only when the
+   launcher was ended (End task, a crash, the PC shutting down) while that game ran, since a normal close stops the
+   game first: then the look that ends the record (at the next launcher start, or a later one if that could not read
+   the file) still keeps the launcher's value over a Save of the forced value, also the player's own Save from the
+   exe alone, and says so in the status line ("Kept the launcher's Frame rate 60 over the Save's 30 in the in-game
+   graphics settings: the Save's value matches what the last start (Battery saver, or Play's fallback for a mode
+   this PC can't run) set for itself only. If you picked it in the game, set Frame rate again there."; "the last VR
+   start" for VR's). The rule goes by the session because the file can't tell an older game's Save, which stored
+   every row it showed (the forced values too), from the current game's, which stores only the rows changed there:
+   both are version 1, and a file the launcher keeps holds most rows anyway. A value other than the forced one is
+   the player's in that session too (90 saved while VR set 72).
+4. Nothing is written for a new launcher.json's one-time steps (the card's preset, the recommended settings,
+   forza.toml's import) or before the welcome's answer (#1122).
+5. What the launcher shows is what a start runs, with Play and with the game's exe started alone, for every row; or
+   the row's note says what runs; or a change still waits for the file and the status line says so.
+6. No change is dropped without a word: a launcher change or a Save stays shown until a newer change of that row, or
+   waits for the file with the status line saying so. A save that finds a Save the launcher has not looked at (the
+   game saved while the change was made, also up to the last check before the replace) looks at the file at once:
+   it takes that Save in and writes the change once. A change that can't reach the file now (locked, read-only,
+   larger than 16 KB with rows edited in by hand, or another Save at that moment) waits: it is said in the status
+   line by whichever page saved it, tried again at every look (the next change, Play, the game's exit also without
+   a Save), and a write that succeeds clears the warning. A Save of other rows of the render group does not undo a
+   waiting change of one of them: it goes in with the Save's rows, as the launcher holds it after taking them in. It is newer than what the file held for its rows when it
+   was made; a Save made after it is newer. The look that finds a Save decides a waiting change by its own settings
+   (the ones the player changed since the launcher's rows last reached the file): one the take-in changed is replaced
+   by the Save (a Save of the pair stores Output with it, so a waiting Resolution preset or FSR 3 output goes too),
+   is not written, and the status line names those settings, the player's values and the values the Save set ("Your
+   launcher change of Resolution preset (1440p) is not in the in-game graphics settings: the game saved them too, and
+   that Save (Output, Anti-aliasing) set Resolution preset 1080p, which the launcher shows now. Set it again to keep
+   your change."); one still the player's is written, and said to be when the file had moved, by the look or the save
+   that writes it (only the settings that decide a written row are named: not FSR 3's output with Upscaling Off). A
+   change that had reached the file before the Save is not a waiting one: the Save is then simply the newer change, and
+   the line says only that it was applied. Leaving the row, for the game's window too, writes nothing by itself, so a
+   refused change waits until the next change, Play or the game's exit. A Save that lands while the launcher writes counts as newer, unless the
+   look before the change already found it there. A change made after a look that could not read the file is newer
+   than whatever the file held then, the render rows as one group (the launcher keeps its values at that look to
+   tell); a change that already waited before that look is decided as before it, and once the launcher reads the file
+   again (a look, or a write that finds it), a Save made after that is newer again. What the look at once says (the
+   rows it took in or held, a waiting change written over Saves) goes to the status line after that save, with the
+   rows' "In game:" lines, as the window's own look says it. A save on a worker's thread (the custom radio build)
+   makes no look at once: its change waits for the window's next look, and its warning reaches the status line on
+   the window's thread.
+7. A setting changes only when the player changed it: in the launcher, or with a Save in the game that changed a
+   row it comes from (rule 3). A fallback or a row two settings make, written by the launcher, never becomes the
+   player's setting, and a move to a copy of the file as the launcher last saw it (Setup's data folder move) changes
+   no setting.
+
+On a build with the Graphics screen (Title Update 4) each of these rows says "Also on Pause > Graphics in the game."
+(the DLSS rows where the game's screen offers DLSS: Windows, an RTX card, NVIDIA's runtime, and Vulkan as the start
+runs it). A launcher value the file can't hold removes the row, so `forza.toml` and the launcher's flags decide it,
+as before the first Save: Match display and frame rates outside 20, 30, 40 and 60-240, a Default or typed Resolution
+preset (then the output, Upscaling, Anti-aliasing and Render scale rows all go, as the game's start takes them
+together), Render scale 4 to 8. The output row is the output the start reconstructs to: FSR 3 output resolution with
+FSR 3, the DLSS output with DLSS, else Resolution preset. The pair is written as Play runs it: DLSS on a card that runs
+it comes before FSR 3, FSR Native AA at 720p is written as Game MSAA (what Play runs there,
+`fsr3.native_aa_fallback`; the setting stays FSR Native AA, rule 3), and SMAA Play drops (Render scale 4 to 8)
+leaves the pair out; an Output or Render scale
+change alone writes those rows. A damaged file, or one of another version, is neither written nor deleted: the
+status line says so once a window, launcher changes go into `forza.toml` only, and the game's next Save replaces
+it (every row of a file that replaced another is that Save's). The record starts from launcher.json's values when it
+loads, with no write. The file belongs to its data folder: when launcher.json is gone, the launcher takes that folder's file in (over a
+new profile's preset too) before it writes anything there, and the status line says so once. When another data
+folder is chosen, it looks at that folder's file before it writes anything there and takes in the rows it holds
+otherwise than the launcher last saw them (what the game runs there), and every row of a file that lacks a row the
+launcher saw (another file, or one written anew); a row a copy holds as the launcher last saw it (Setup's move makes
+one) is no Save, so the launcher's value stands and a change of its own still waiting goes in (said in the status
+line when the copy is of a file that moved since the launcher's last look: other bytes, or a write time 2 seconds or
+more from the one the launcher saw, as exFAT and FAT32 keep times to 2 seconds). A folder without a file gets one only at the first launcher change there, for a change of the launcher's still
+waiting when it moved there, or for a pair only Play's flags carry.
+
+Known windows, which the rules can't close without a lock both programs take:
+- The game's Save merges its rows into the file as it read it just before; if the launcher writes in between, the
+  Save renames in over the launcher's row. The player sees the launcher's change undone at the next look (the row
+  shows the older value, taken in as the Save's); changing it again writes it.
+- The launcher's last check and its replace: a Save renamed in between the launcher's last read of the file (one
+  stat and a read of at most 16 KB, right before the replace) and the replace is written over, and the read-back
+  finds the launcher's own rows, so that Save is not taken in. What is lost is that Save's rows that differ from
+  the launcher's; the launcher shows its own values, and they are what every start runs. A slow write of the
+  temporary file (an antivirus scanning it) does not widen it: the check runs after that write.
+- A change waiting for the file, then two Saves in the game that change the same row away and back to the value the
+  file had when the change was made: the file looks untouched there, so the launcher writes its waiting change and
+  shows it. What is lost is the player's last in-game choice of that row (the Save back to the old value). The look
+  can tell that the file moved while the change waited, so it says so in the status line when it writes it, at that
+  look or a later one ("Your launcher change of Frame rate waited for the in-game graphics settings; it is written now
+  (Frame rate 90 over 60). The game saved its settings too: if you changed Frame rate there after that change, set it
+  again in the game."), also when the save at Play, or any other save of the launcher, writes it. A value set in
+  the launcher after the look that met those Saves is newer than they are, so nothing is said of it. The line names a setting only
+  when its own row was written: turning FSR 3 on over a held pair (ReGPU's FSR 1) writes only Output, which a start
+  ignores beside that pair, so the "In game:" note is what tells the player.
+- The same with a damaged or deleted file (#1293): a change waits, the file is lost, and the game's Saves write it anew
+  until it holds every row the launcher knew, that row at the value it had when the change was made. The launcher takes
+  it for the file it knew and writes its waiting change over the newer Save. The player sees the launcher's value, and
+  the same status line, which tells them to set it again in the game. While a known row is still missing, the
+  launcher sees that the file is a new one and takes the Save in.
+- Two launcher windows on one data folder: launcher.json's merge takes the in-game record whole from the window that
+  looked at the file last (the newer stamp), with its values of the rows the file holds; only a record of the data
+  folder the merged launcher.json names can win. A change still waiting in the other window keeps its value, with
+  its marks, and goes in at the next save, while the winning record still holds that row as the change found it
+  and does not wait on that row itself; otherwise the winner's value stands (a Save of that row it took in since,
+  or its own later change). A row both windows changed goes by the file's order: the window whose save finds the
+  other's write takes it in as a Save. A window's rows show the other's values when it next saves or looks, Play included.
+- Reset all settings to defaults while a Save the launcher has not looked at yet holds a value the game does not
+  offer: the save's look at once holds that row, so Reset does not write it, and it stays in the file with its "In
+  game:" note. The game's start ignores such a value and runs the launcher's.
+- Two Saves in the game between two looks that change the pair away from the launcher's fallback and back to it
+  (Game MSAA, written for FSR Native AA at 720p): the file looks untouched there, so the setting stays FSR Native AA,
+  without a word. A single Save can't store the fallback's value as a change: the screen already shows it.
+- The launcher ended (End task, a crash, the PC shutting down) while a game it started runs: the record of that
+  start's own values (Battery saver's, VR's) is kept until the next game exit or launcher start that takes the file
+  in, and that look keeps the launcher's value over a Save of the forced value, saying so in the status line (rule
+  3). The player's own Save of that value from the exe alone in between is replaced; setting it again in the game
+  keeps it.
+A game started without the launcher reads the file itself (Title Update 4, not macOS) over `forza.toml`, and the
+command line still wins ([graphics-menu.md](graphics-menu.md)); with every launcher change in the file, it starts as
+Play would. One difference: with Direct3D 12 as the Graphics API and AMD FSR 3 on, Play starts that game on Vulkan
+(FSR 3 needs it, Windows), which a start without the launcher can't do: it starts Direct3D 12, as `forza.toml` says,
+and its start ignores the FSR 3 rows there, so it runs without FSR 3.
 "Play in VR" sets 72 fps and render scale 2 for that start only (no render scale with FSR 3, DLSS or the cockpit's
 Sharp and Sharpest pictures). Like Battery saver's values they are kept in `launcher.json` (under `vr`, `applied`) and
 not taken from an in-game Save as the player's choice. With a separate anti-aliasing method VR still passes render
 scale 2, but the in-game row shows the scene scale then, so render scale is not counted. The record lasts until the
 VR start's game has ended (quit, crash or Stop) and its Save, if any, has been taken in (a damaged file, too large or
 not valid, counts as taken in); it stays while the game restarts itself and while that Save could not be imported yet.
-A VR start whose game never runs (the save backup cancelled or failed, also by closing the launcher, or the game not
-starting) puts back the record it found. A flat start also forgets it; Prebuild shaders leaves it alone. Since every change on the Settings page
+A start whose game never runs (the save backup cancelled or failed, also by closing the launcher, or the game not
+starting) puts back the records it found, VR's and Battery saver's. A flat start also forgets it; Prebuild shaders
+leaves it alone. Battery saver's record (`power`, `applied`) ends the same way at the end of its session, and both
+end at the next launcher start once its look has taken the file in (the launcher ended before that game exited: a
+normal close stops the game first). Since every change on the Settings page
 takes a waiting Save in, a damaged one is warned about once and then marked as seen, and one the system cannot read
 (locked while the game writes it) is tried again at each import but warned about once while the file stays as it is. A second launcher window learns either record only when it next saves (#1062). Tests:
 `launcher/test_ingame_graphics.py` (`InGameWindowSyncTests`) and `launcher/test_vr.py`.

@@ -2009,7 +2009,7 @@ compiled, by the Windows build, and has run on no GPU yet.
 
 First pinned at `4f53094`, ReIGlue main at #126's merge commit. Over `70505a7` it brought 1570
 (#126's merge `4f53094`). ReIGlue's own list then counted 260 commits. The pin then moved to
-`8ee7503` (below), then to `79ee134` (last section).
+`8ee7503` (below), then to `79ee134`, `92490dd` and `f6659c1` (last three sections).
 
 ## ReIGlue 1590: clear views on their 1x owner by default (#1221)
 
@@ -2047,9 +2047,10 @@ change is described from ReIGlue's own list (`docs/reiglue/commits.md`) and its 
 
 Opt-in or test aids, off unless set:
 - 1600 ([ReIGlue #129](https://github.com/FH1-ReImagined/ReIGlue/pull/129)), Direct3D 12:
-  `FORZA_TEST_DXBC_SWITCH` (`off:<hash>[,...]` or `on:<hash>[,...]`) picks the DXBC translator's
-  control-flow form (`switch` or a chain of `if`s) per guest shader, for the green cockpit of #1235.
-  Unset, the pointer stays null and no line is written. Never for play.
+  `FORZA_TEST_DXBC_SWITCH` (`off:<hash>[,...]` or `on:<hash>[,...]`; since 1830 also `off:all` and `on:all`,
+  every guest shader) picks the DXBC translator's control-flow form (`switch` or a chain of `if`s) per
+  guest shader, for the green cockpit of #1235. It has no effect on Intel cards. Unset, the pointer stays
+  null; since 1830 one line at every start still says which form is in use. Never for play.
 - 1660 ([ReIGlue #135](https://github.com/FH1-ReImagined/ReIGlue/pull/135)), Vulkan: on the opt-in
   fragment shader interlock path, 2x MSAA reads host sample 3 (not bit 2) as the second guest sample,
   so the coverage of only the bottom-right sample is no longer lost. Not the default path.
@@ -2086,4 +2087,72 @@ macOS only:
   backdrop stays on the HUD layer on macOS with the native HUD. No other platform is touched.
 
 Pinned at `79ee134`, ReIGlue main at #94's merge commit. Over `8ee7503` it brings 1600, 1610, 1660,
-1690, 1700, 1740, 1750, 1780, 1790 and 1260.
+1690, 1700, 1740, 1750, 1780, 1790 and 1260. The pin then moved to `92490dd` (below).
+
+## ReIGlue 1630, 1820 and 1810: ambient occlusion inputs, texture watches, long Windows paths (#1283)
+
+1630 ([ReIGlue #133](https://github.com/FH1-ReImagined/ReIGlue/pull/133)), Vulkan: **Ambient occlusion**
+(`world_ambient_occlusion`, off by default) checks that its depth and stencil inputs cover the whole
+scene before it reads them. With a depth input that is too small it now leaves the shadows as they are,
+where it used to read outside the image; a stencil input that is too small counts as a missing one. With
+inputs of the right size the picture is meant to stay the same. ReIGlue's script tests check both guards
+and compile the passes.
+
+1820 ([ReIGlue #149](https://github.com/FH1-ReImagined/ReIGlue/pull/149)), Vulkan and Direct3D 12: a
+texture that is destroyed reads the handles of its memory watches under the lock. Before, a write by the
+game at that moment could free the same watch twice, and a later write then crashed the game. That was
+seen only in test runs of a change that is not merged, whose test switch destroys every texture at the
+end of every frame. The same code was in the SDK pinned until now, but a normal build never showed it.
+With the fix, eight such test runs of three minutes (the Windows build under Proton on Linux, Vulkan) had
+no crash; without it five of six crashed. A watch that is cancelled twice is now left alone and logged once.
+
+1810 ([ReIGlue #147](https://github.com/FH1-ReImagined/ReIGlue/pull/147)), Windows: files whose full path
+is 260 characters or longer open, whatever Windows' long path setting is (#1283). In a deep data folder the
+game was told that some files of an installed DLC pack do not exist, and crashed when Horizon Rally loaded.
+On Windows 11 (GeForce GTX 1650 Ti, Vulkan, long paths off) a build with this change drove Rally Heats to the
+finish from a data folder of 104 characters, where 0.5.0 crashes, and played as before from a short one. That
+build had 1630 but not 1820. With this pin (same PC, long paths off) a Title Update 4 build drove free roam on
+Vulkan from a short data folder, ran with Ambient occlusion High, and drove Rally Heats to the finish from a data
+folder of 104 characters on Vulkan and on Direct3D 12, with the progress there after a restart. Seven starts had
+no crash, no lost device, no `Cannot open host file` line and no line about a watch cancelled twice.
+On Linux (Radeon RX 9060 XT, Vulkan) the game was run with this pin: it saves and loads, logs no new warning or
+error against `79ee134`, and a frame in photo mode takes as long at the same number of draws (+0.4 %, standard
+error 1.0 %).
+A file that is there but cannot be opened is now logged once, on every system
+(`Cannot open host file`). Install DLC needs its own half of the fix ([launcher.md](launcher.md)).
+
+Pinned at `92490dd`, ReIGlue main at #147's merge commit. Over `79ee134` it brings 1630, 1820 and 1810.
+ReIGlue's own list then counted 274 commits. The pin then moved to `f6659c1` (below).
+
+## ReIGlue 1830: guest shader control flow as if-chains on NVIDIA (#1235, #1256)
+
+Refs #1235, #1256. For players: on a GeForce with Direct3D 12 the cockpit camera no longer turns green, and
+the rear window and the mirrors of your own car are right again. The windows of other cars on the road can
+still glow or show coloured dots there; Vulkan, the launcher's choice on NVIDIA, shows none of this.
+
+1830 ([ReIGlue #150](https://github.com/FH1-ReImagined/ReIGlue/pull/150)), Direct3D 12: on NVIDIA cards the
+control flow of the game's shaders is translated as if-chains instead of a `switch` statement, as on Intel
+cards already. Only that outer wrapper changes; the translator's other `switch` blocks stay in both forms.
+On a GeForce GTX 1650 Ti (Windows 11, driver 32.0.16.1091), with a 540p scene and MSAA off, the `switch` gave
+the cockpit camera a green tint in 15 of 28 runs and a glow or coloured dots on the car's glass in 24 of 28;
+an earlier build with `--dxbc_switch=false` showed neither in 14 runs. At the default scene settings the
+`switch` gave the green tint in 1 of 14 runs and wrong glass in 10 of 14.
+
+With this change on the same card and driver, the green tint came in 0 of 8 runs at 540p with MSAA off and
+0 of 6 at the default scene settings, and the glass of the player's car was wrong in 0 of 8 and 0 of 6; with
+the `switch` forced back in the same build it was 3 of 8 and 0 of 6 (green) and 6 of 8 and 4 of 6 (glass).
+The glass of other cars on the road was still wrong in 8 of 12 runs with this change (Vulkan: 0 of 7), so
+#1256 stays open. The car's exhaust can still show dots after photo mode, in both forms; the cause is not
+known. Intel cards keep their own rule and Vulkan is not touched. AMD cards are unchanged; other NVIDIA cards
+and drivers were not tested.
+
+The benchmark was the same with both forms in that run (44.38 against 44.41 fps, two runs each). An earlier
+comparison had the if-chains about 2 % lower (43.26 against 44.17 fps); two runs each neither confirm nor
+exclude that. The graphics driver compiles the new shaders once after the update, so the first start is
+longer and the first drive can hitch. No cache has to be deleted.
+
+`dxbc_switch=true` does not bring the `switch` back on NVIDIA; for tests, `FORZA_TEST_DXBC_SWITCH=on:all`
+does. `forza.log` says at every Direct3D 12 start which form is in use and why (`DXBC control flow: ...`).
+
+Pinned at `f6659c1`, ReIGlue main at #150's merge commit. Over `92490dd` it brings 1830. ReIGlue's own list
+now counts 275 commits.
