@@ -2221,7 +2221,8 @@ class RowsShowTheirSettingTests(unittest.TestCase):
         ids = ["E030000000000001", "E030000000000002"]
         self.cfg.profile["mode"] = "xenia"
         self.cfg.save()
-        win = self.shown_window("Profile")
+        with patch.object(game, "xenia_candidates", return_value=[]):   # (not this PC's own Xenia folder)
+            win = self.shown_window("Profile")
         page = win.settings
         with patch.object(QFileDialog, "getExistingDirectory", return_value="/picked"), \
                 patch.object(game, "xenia_candidates", return_value=[]):
@@ -2280,6 +2281,10 @@ class RowsShowTheirSettingTests(unittest.TestCase):
                 with patch("forza_launcher.display.label", return_value="Match display (75 Hz)"):
                     win.settings.set_value("monitor", 0)
                 self.assertEqual((control.currentText(), win.cfg.settings["frame_rate"]), ("Match display (75 Hz)", 0))
+                control.lineEdit().clear()   # emptied, nothing entered: the rename puts the name back
+                with patch("forza_launcher.display.label", return_value="Match display (60 Hz)"):
+                    win.settings.set_value("monitor", 1)
+                self.assertEqual((control.currentText(), win.cfg.settings["frame_rate"]), ("Match display (60 Hz)", 0))
                 self.done(win)
 
     def test_a_change_keeps_what_its_own_look_took_over_from_another_window(self):

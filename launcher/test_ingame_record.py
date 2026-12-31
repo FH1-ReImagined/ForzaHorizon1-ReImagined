@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -2789,26 +2790,74 @@ class RoundElevenTests(RecordBase):
         self.assertEqual(self.rows()["frame_rate"], "100")
 
     def test_a_record_of_a_test_build_does_not_stop_the_save(self):
-        # Test builds stored met_save as true, or as a list of names: two windows' merge reads both.
-        for old in (True, ["frame_rate"], None, 3):
+        # Test builds stored met_save as true, or as a list of names: two windows' merge reads both, in the record that
+        # wins (the window that looked last, a change of its own waiting) and in the other one.
+        real = ingame.met_save
+        for old in (True, ["frame_rate"], 3):
             for whose in ("lost", "won"):
                 with self.subTest(old=old, whose=whose):
                     self.setUp()
                     self.game_save(frame_rate="60")
                     self.take_in()
                     other = Config(self.cfg.path)
-                    self.wait({"frame_rate": 90})
-                    self.cfg.d["graphics_rows"]["met_save"] = old if whose == "lost" else {"frame_rate": 90}
+                    self.game_save(world_car_detail="ultra")
                     with self.lock_writes():
-                        self.cfg.save()
-                    self.game_save(frame_rate="60", world_car_detail="ultra")
-                    if whose == "won":
-                        other.d["graphics_rows"]["met_save"] = old
-                    other.settings["window_width"] = 1600
-                    ingame.import_pending(other, lambda _t: None, lambda _m: None)
+                        other.settings["world_shadow_filter"] = "soft"
+                        other.save()
+                        ingame.import_pending(other, lambda _t: None, lambda _m: None)
+                        read = []   # the shapes the merge met
+                        with patch.object(ingame, "met_save", side_effect=lambda record: (
+                                read.append(record.get("met_save")), real(record))[1]):
+                            self.cfg.d["graphics_rows"]["met_save"] = old if whose == "lost" else {"frame_rate": 90}
+                            # (a worker's save makes no look, so the record keeps what it had)
+                            save = threading.Thread(target=self.wait, args=({"frame_rate": 90},))
+                            save.start()
+                            save.join()
+                            if whose == "won":   # (after its look, which makes a new record)
+                                other.d["graphics_rows"]["met_save"] = old
+                            other.save()
+                        self.assertIn(old, read)
                     other.save()
-                    stored = json.loads(self.cfg.path.read_text(encoding="utf-8"))
-                    self.assertEqual((stored["settings"]["frame_rate"], stored["settings"]["window_width"]), (90, 1600))
+                    stored = json.loads(self.cfg.path.read_text(encoding="utf-8"))["settings"]
+                    self.assertEqual((stored["frame_rate"], stored["world_shadow_filter"]), (90, "soft"))
+                    self.assertEqual((self.rows()["frame_rate"], self.rows()["world_shadow_filter"]), ("90", "soft"))
+
+    def test_a_setting_is_said_written_only_when_its_own_row_is(self):
+        # FSR 3 turned off, the game saves FSR 1 (held here: no start on Vulkan applies it), FSR 3 turned on again while
+        # one more Save lands between the launcher's look and its write. The pair stays the Save's; only Output, which
+        # the Upscaling filter decides too, is written. Without the held pair FSR 3 is written, and said.
+        real = ingame.write_rows
+        for held in (True, False):
+            with self.subTest(held=held):
+                self.setUp()
+                self.start_at(present_effect="fsr3", fsr3_mode="quality", fsr3_output_resolution="4k",
+                              resolution="1440p", forza_antialiasing="game")
+                self.cfg.settings["present_effect"] = "bilinear"
+                self.cfg.save()
+                if held:
+                    self.game_save(output="1440p", upscaler="fsr1_quality", anti_aliasing="integrated")
+                landed = []
+
+                def write_rows(*args, **kwargs):
+                    if not landed:
+                        landed.append(True)
+                        self.game_save(world_car_detail="ultra")
+                    return real(*args, **kwargs)
+
+                with patch.object(ingame, "write_rows", side_effect=write_rows):
+                    notes = []
+                    ingame.import_pending(self.cfg, notes.append, notes.append)
+                    self.cfg.settings["present_effect"] = "fsr3"
+                    notes += self.save_notes()
+                self.assertTrue(landed)
+                self.assertEqual(self.rows()["output"], "4k")
+                if held:
+                    self.assertEqual(self.rows()["upscaler"], "fsr1_quality")
+                    self.assertFalse([n for n in notes if "is written now" in n], notes)
+                    self.assertIn("FSR 1", ingame.in_game_notes(self.cfg)["present_effect"])
+                else:
+                    self.assertEqual(self.rows()["upscaler"], "fsr3_quality")
+                    self.assertIn("Upscaling filter", self.written(notes))
 
 
 if __name__ == "__main__":

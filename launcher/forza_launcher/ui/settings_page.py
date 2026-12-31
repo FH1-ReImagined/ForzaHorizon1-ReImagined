@@ -701,6 +701,8 @@ class SettingsPage(QWidget):
         if "frame_rate" in self.rows:
             control = self.rows["frame_rate"].control
             text, named = control.currentText(), control.currentText() == control.itemText(0)
+            if not text and control.currentIndex() == 0 and self.cfg.settings.get("frame_rate") == 0:
+                named = True   # the row emptied, nothing entered: Match display is still what is stored
             control.setItemText(0, display.label(self.cfg.settings.get("monitor", 0)))
             if not named and control.currentText() != text:
                 control.setEditText(text)   # a rate that is not in the list (index 0 too): renaming replaced its text

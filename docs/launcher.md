@@ -1869,7 +1869,14 @@ Known windows, which the rules can't close without a lock both programs take:
   look or a later one ("Your launcher change of Frame rate waited for the in-game graphics settings; it is written now
   (Frame rate 90 over 60). The game saved its settings too: if you changed Frame rate there after that change, set it
   again in the game."), also when the save at Play, or any other save of the launcher, writes it. A value set in
-  the launcher after the look that met those Saves is newer than they are, so nothing is said of it.
+  the launcher after the look that met those Saves is newer than they are, so nothing is said of it. The line names a setting only
+  when its own row was written: turning FSR 3 on over a held pair (ReGPU's FSR 1) writes only Output, which a start
+  ignores beside that pair, so the "In game:" note is what tells the player.
+- The same with a damaged or deleted file (#1293): a change waits, the file is lost, and the game's Saves write it anew
+  until it holds every row the launcher knew, that row at the value it had when the change was made. The launcher takes
+  it for the file it knew and writes its waiting change over the newer Save. The player sees the launcher's value, and
+  the same status line, which tells them to set it again in the game. While a known row is still missing, the
+  launcher sees that the file is a new one and takes the Save in.
 - Two launcher windows on one data folder: launcher.json's merge takes the in-game record whole from the window that
   looked at the file last (the newer stamp), with its values of the rows the file holds; only a record of the data
   folder the merged launcher.json names can win. A change still waiting in the other window keeps its value, with

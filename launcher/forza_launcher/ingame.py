@@ -667,15 +667,16 @@ def _carried(record) -> dict:
 
 
 def _deciding(cfg, base, mine, rows) -> list:
-    """The settings of `mine` (setting -> the player's value) that decide what a file row of `rows` holds: put back to
-    its value in `base` (the launcher's when its rows last reached the file), the row would hold another value. An
-    output setting of another mode, FSR 3's quality with Upscaling Off, FSR Native AA at 720p decide none."""
+    """The settings of `mine` (setting -> the player's value) whose own file row (_row_of_key) is one of `rows` and
+    holds another value for it: put back to its value in `base` (the launcher's when its rows last reached the file),
+    the row would differ. An output setting of another mode, FSR 3's quality with Upscaling Off, FSR Native AA at 720p
+    decide none; Upscaling filter whose own row stays the Save's (held) is not written when only its Output is."""
     dlss_ok = _dlss_ok(cfg)
     wanted = file_rows(cfg.settings, dlss_ok)
     out = []
     for key in mine:
-        before = file_rows({**cfg.settings, key: base.get(key)}, dlss_ok)
-        if any(before[row] != wanted[row] for row in rows):
+        before, row = file_rows({**cfg.settings, key: base.get(key)}, dlss_ok), _row_of_key(key)
+        if row in rows and before[row] != wanted[row]:
             out.append(key)
     return out
 

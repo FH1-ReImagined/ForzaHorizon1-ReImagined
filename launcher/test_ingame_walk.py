@@ -194,6 +194,7 @@ class World:
         self.called = set()       # ("written" or "replaced", setting) of every line invariant 8 checked
         self.observed = {}        # the file as a refused write of the launcher read it back since its last look
         self.known_all = None
+        self.rewritten = set()    # settings whose change waited when the file was damaged or deleted (rule 6's window)
 
     # --- the file -------------------------------------------------------------------------------------------
     def file(self, folder=None):
@@ -234,6 +235,7 @@ class World:
         for key, (kind, value, row) in list(self.ledger.items()):
             if kind == "G~" and "it is written now" in text and ingame._row_label(row[0]) in text:
                 self.ledger[key] = ("G~!", value, row)
+                self.called.add(("over a file written anew" if row[2:] else "over Saves away and back", key))
 
     def tracked(self):
         return {k: self.cfg.settings.get(k) for k in TRACKED}
@@ -305,6 +307,13 @@ class World:
             if kind == "L" and row is None:
                 self.ledger[key] = ("L", value, ("file", self.file_value(key, rows)))
                 self.waiting_file[key] = (value, self.file_value(key, rows))
+                self.rewritten.discard(key)
+
+    def file_lost(self):
+        """The file is damaged or deleted now: the launcher changes that wait for it, still in their known window."""
+        waiting = ingame.waiting(self.cfg)
+        self.rewritten |= {key for key, (value, _held) in self.waiting_file.items()
+                           if ROW_OF.get(key, key) in waiting and self.cfg.settings.get(key) == value}
 
     def shows(self):
         """What the game's screen shows in this session: what its start runs (Play's or the exe's)."""
@@ -373,6 +382,16 @@ class World:
                     self.ledger[key] = ("G~", setting, (row, wait[0]))
                     continue
                 self.ledger[key] = ("G", setting, row)
+        # The file was damaged or deleted while a launcher change waited, and the game's Saves since hold every row the
+        # launcher knew again: it can't tell this file from the one the change was made against, so a Save of the value
+        # that file had looks like none (the known window's other form). While a known row is missing it can.
+        self.rewritten &= {key for key in self.rewritten if ROW_OF.get(key, key) in ingame.waiting(self.cfg)}
+        for key in self.rewritten if not anew else ():
+            kind, setting, row = self.ledger.get(key, (None, None, None))
+            value, held = self.waiting_file[key]
+            if kind == "G" and held is not None and self.file_value(key, current) == held and \
+                    self.cfg.settings.get(key) == value != setting:
+                self.ledger[key] = ("G~", setting, (row, value, "anew"))
         # (the other render rows of the file are not this Save's: what the launcher holds for them stands)
         if "anti_aliasing" in rows and self.ledger.get("resolution_scale", (None, None, None))[2] == "anti_aliasing":
             del self.ledger["resolution_scale"]   # the scale an earlier Save of SMAA ran at: this pair replaces it
@@ -444,13 +463,15 @@ class World:
         return (cfg, zlib.compress(self.path.read_bytes()) if self.path.exists() else None, files,
                 (self.session, self.locked, self.armed, dict(self.ledger), dict(self.seen), self.tick,
                  dict(self.waiting_file), json.dumps([self.known, self.wrote, self.unlooked, self.observed, self.known_all,
-                                                       self.player])))
+                                                       self.player, sorted(self.rewritten)])))
 
     def restore(self, snap):
         cfg, launcher_json, files, (self.session, self.locked, self.armed, ledger, seen, self.tick, waiting,
                                     known) = snap
         self.waiting_file = dict(waiting)
-        self.known, self.wrote, self.unlooked, self.observed, self.known_all, self.player = json.loads(known)
+        (self.known, self.wrote, self.unlooked, self.observed, self.known_all, self.player,
+         rewritten) = json.loads(known)
+        self.rewritten = set(rewritten)
         self.wrote = {r: tuple(v) for r, v in self.wrote.items()}
         packed, cfg.d = cfg.d, None
         self.cfg = copy_config(cfg)
@@ -487,7 +508,7 @@ class World:
                            sorted(self.ledger.items()), sorted(self.waiting_file.items()),
                            getattr(self.cfg, "_graphics_write_state", None) is not None,
                            {k: v == self.stamp(Path(k)) for k, v in self.seen.items()}, self.known, self.wrote,
-                           self.unlooked, self.observed, self.known_all, self.player],
+                           self.unlooked, self.observed, self.known_all, self.player, sorted(self.rewritten)],
                           sort_keys=True, default=str)
 
 
@@ -573,6 +594,7 @@ class Walk:
             w.look()
             w.ledger.clear()   # another data folder's file is what runs there: the launcher takes it, and says so
             w.waiting_file.clear()
+            w.rewritten.clear()
 
         def switch_copy():
             # Setup's data folder moved to a folder holding a copy of this one's file (same bytes and time)
@@ -633,6 +655,7 @@ class Walk:
             return run
 
         def damage():
+            w.file_lost()
             w.write_file(b"{\"version\": 1, \"settings\": {")
             w.ledger = {k: v for k, v in w.ledger.items()
                         if not v[0].startswith("G") or w.cfg.settings.get(k) == v[1]}
@@ -640,6 +663,7 @@ class Walk:
         def delete():
             # the file deleted by hand in the current data folder: the Saves it held go with it
             if w.file().exists():
+                w.file_lost()
                 w.file().unlink()
                 w.tick += 1
                 w.unlooked = True   # (the launcher has not looked since: the file as it is now is not known)
@@ -926,8 +950,9 @@ class Walk:
             if kind == "G" and row in held:
                 continue
             if kind in ("G~", "G~!") and shown == row[1]:
-                # the known window: a waiting change, then Saves away and back to the file's value; the status line
-                # names the row when the change is written over that Save (or it still waits, with the warning)
+                # the known window: a waiting change, then Saves away and back to the file's value, or a damaged file
+                # the game's Saves wrote anew with that value; the status line names the row when the change is
+                # written over that Save (or it still waits, with the warning)
                 if kind == "G~!" or (waits and (ROW_OF.get(key, key) in pending or
                                                 (key in RENDER_KEYS and pending & set(ingame.RENDER)))):
                     continue
@@ -970,14 +995,16 @@ class WalkTests(unittest.TestCase):
                  "i-replace", "i-read",
                  "i-between", "damage", "delete")
     CI_STARTS = ("fresh", "taken in", "waiting, locked", "fresh, waiting", "waiting, Saved away", "waiting, outputs",
-                 "waiting, met a Save", "FSR 3 on", "fallback")
+                 "waiting, met a Save", "waiting, written anew", "FSR 3 on", "fallback")
     # (the Save back, then a writer: enough for that known window; a Save of one row, then a look or a move)
-    CI_START_DEPTH = {"waiting, Saved away": 2, "waiting, outputs": 2, "waiting, met a Save": 2, "FSR 3 on": 2,
-                      "fallback": 2}
-    # What invariant 8 must have checked in every walk of CI's starts (else it holds of nothing).
+    CI_START_DEPTH = {"waiting, Saved away": 2, "waiting, outputs": 2, "waiting, met a Save": 2,
+                      "waiting, written anew": 1, "FSR 3 on": 2, "fallback": 2}
+    # What invariant 8 must have checked in every walk of CI's starts (else it holds of nothing), and both forms of the
+    # known window that rule 6 lets pass with their status line.
     CALLED = {("written", "frame_rate"), ("written", "resolution"), ("replaced", "resolution"),
               ("replaced", "frame_rate"), ("written", "fsr3_output_resolution"),
-              ("written", "forza_antialiasing")}
+              ("written", "forza_antialiasing"), ("over Saves away and back", "frame_rate"),
+              ("over a file written anew", "frame_rate")}
 
     def world(self):
         temp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
@@ -1032,6 +1059,14 @@ class WalkTests(unittest.TestCase):
         w.look()
         events["lock"]()
         out.append(("waiting, met a Save", w.snapshot()))
+        # The same changes waiting when the file is damaged: the game writes it anew, Frame rate at the value the change
+        # was made against, then the pair, so it holds every row again (the known window's other form).
+        w.restore(locked)
+        events["lock"]()
+        events["damage"]()
+        events["g-fr60"]()
+        events["g-smaa"]()
+        out.append(("waiting, written anew", w.snapshot()))
         # Rows the launcher wrote that are not one setting taken back: FSR 3 on with a Resolution preset (1440p)
         # other than its output (4K), so Output is FSR 3's; FSR Native AA at 720p, where Play runs (and the file
         # holds) the game's own anti-aliasing instead.
@@ -1104,6 +1139,37 @@ class WalkTests(unittest.TestCase):
             print("\nwalk: depth %d, %d events, %d steps, %d states, %.1f s" % self.stats, file=sys.stderr)
         self.assertFalse(found, "\n" + self.report(found))
         self.assertLessEqual(self.CALLED, self.called)
+
+    def test_the_known_window_of_a_file_written_anew_is_let_pass_only_with_its_line(self):
+        # A waiting Frame rate 90, a damaged file the game writes anew with 60: 90 is written over that Save. Rule 6 lets
+        # that pass while the status line says so; not without the line, and not when the file was never damaged.
+        for case, line, damaged, wanted in (("said", True, True, ""), ("no line", False, True, "without a word"),
+                                            ("not damaged", True, False, "is lost")):
+            with self.subTest(case=case):
+                w = self.world()
+                walk = Walk(w, self)
+                hooks = walk.hooks()
+                if not line:
+                    hooks.append(patch.object(ingame, "_written_line", new=lambda *_a: "Applied."))
+                if not damaged:
+                    hooks.append(patch.object(World, "file_lost", new=lambda _w: None))
+                for hook in hooks:
+                    hook.start()
+                try:
+                    events = walk.events()
+                    w.restore(dict(self.starts(w, events))["waiting, written anew"])
+                    w.problems = []
+                    events["car"]()
+                    walk.check()
+                finally:
+                    for hook in hooks:
+                        hook.stop()
+                self.assertEqual(w.cfg.settings["frame_rate"], 90)
+                problems = [p for p in w.problems if "frame_rate" in p]
+                if wanted:
+                    self.assertTrue(any(wanted in p for p in problems), w.problems)
+                else:
+                    self.assertFalse(w.problems)
 
     def test_every_event_once_and_twice(self):
         found = self.walk(2, list(Walk(None, self).events_names()))
