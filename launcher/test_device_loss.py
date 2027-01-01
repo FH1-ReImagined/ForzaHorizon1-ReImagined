@@ -192,6 +192,27 @@ class CrashReportTests(LogTests):
         self.assertEqual(report.title, "Crash: Graphics device lost (VK_ERROR_DEVICE_LOST)")
         fault = report.body.split("## Fault\n```text\n")[1].split("\n```")[0]
         self.assertEqual(fault.splitlines(), [VULKAN_LOST_FENCE.split("] ")[-1], VULKAN_LOST.split("] ")[-1]])
+        chain = report.body.split("## Call chain\n```text\n")[1].split("\n```")[0]
+        self.assertEqual(chain.splitlines(), VULKAN_TAIL[-3:])
+        self.assertEqual(report.body.count("GPU breadcrumbs, unfinished #813"), 1)
+
+    def test_call_chain_keeps_host_addresses_and_guest_chain_but_not_numbered_messages(self):
+        frames = ["[error] [core] [t1]   #0 Forza Horizon.exe+0xABC sub_82001000+0x4",
+                  "[error] [core] [t1]   #1 0x7FF12345 sub_82002000+0x8",
+                  "[error] [core]   #2 0x7fdeadbeef",
+                  "[error] [core] Guest call chain (return addresses):"]
+        other = ["[error] [gpu] GPU breadcrumbs (VK_NV_device_diagnostic_checkpoints): last finished #76 (draw)",
+                 "[error] [core] Track #3 failed to load",
+                 "[error] [core] #4 is not an address",
+                 "[info] [core] No Guest call chain available",
+                 "[error] [core] Guest thread F8000018 registers (lr=8255EF64 ctr=8255DA00):"]
+        self.write(frames + other)
+        body = self.report().body
+        chain = body.split("## Call chain\n```text\n")[1].split("\n```")[0]
+        self.assertEqual(chain.splitlines(), frames)
+        tail = body.split("## Log tail")[1]
+        for line in other:
+            self.assertIn(line, tail)
 
     def test_an_abort_after_a_fatal_line_is_titled_by_that_line(self):
         self.write(["[info] [core] something",
@@ -312,6 +333,80 @@ class MoreLossTests(LogTests):
                 self.assertEqual(game.DEVICE_LOSS_VULKAN_SETTING in text, asks, text)
 
 
+class RestartLossTests(LogTests):
+    DXGI = "[info] [gpu] [t42] DXGI adapter in use: 2: AMD Radeon (vendor 0x1002, device 0x72D0)"
+    VK = ("[info] [core] [t42] Vulkan device in use: 0: AMD Radeon "
+          "(vendor 0x1002, device 0x72D0, discrete, API 1.3.0)")
+
+    def setUp(self):
+        super().setUp()
+        self.plan.toml_text = 'gpu_backend = "vulkan"\nvulkan_device = 1\n'
+        self.plan.toml_path.write_text('gpu_backend = "d3d12"\nd3d12_adapter = 2\n')
+        self.write([self.VK])
+        with patch.object(game.subprocess, "Popen"):
+            self.assertTrue(game.Session(self.plan, log=lambda _: None).relaunch())
+
+    def test_restart_uses_the_current_device_even_when_only_the_roll_names_it(self):
+        self.write([self.DXGI] + ["[info] line " + "x" * 200] * 400)
+        self.log.replace(game.rolled_log_path(self.log))
+        self.write([D3D12_LOST])
+        report = self.report()
+        self.assertEqual(report.title, "Crash: Graphics device lost (Direct3D 12)")
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        self.assertIn("Initial launch settings", report.body)
+        self.assertIn("vulkan_device = 1", report.body)
+
+    def test_a_generic_loss_needs_one_unambiguous_renderer_after_restart(self):
+        for lines in ([], [self.DXGI, self.VK], [self.VK, self.DXGI],
+                      [self.DXGI.replace("in use: 2:", "2:")], [self.VK.replace("[core]", "[audio]")]):
+            with self.subTest(lines=lines):
+                self.write([*lines, D3D12_LOST])
+                self.assertEqual(self.report().title, "Crash: Graphics device lost")
+                self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        self.write([self.VK, VULKAN_LOST])
+        self.assertEqual(self.report().title, "Crash: Graphics device lost (Vulkan)")
+        self.assertIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+
+    def test_the_specific_fault_takes_priority_across_a_roll(self):
+        self.write([self.VK, D3D12_REMOVED])
+        self.log.replace(game.rolled_log_path(self.log))
+        self.write([D3D12_LOST])
+        self.assertIn("HRESULT 0x887A0005", self.report().title)
+        self.assertIn(D3D12_REMOVED, game.crash_reason(self.plan, 3))
+        self.write([self.DXGI, VULKAN_LOST_FENCE, VULKAN_LOST])
+        game.rolled_log_path(self.log).unlink()
+        self.assertIn("VK_ERROR_DEVICE_LOST", self.report().title)
+
+    def test_conflicting_faults_keep_the_evidence_without_guessing_the_api(self):
+        self.write([self.DXGI, D3D12_REMOVED, VULKAN_LOST_FENCE, D3D12_LOST])
+        report = self.report()
+        self.assertEqual(report.title, "Crash: Graphics device lost")
+        self.assertIn("HRESULT 0x887A0005", report.body)
+        self.assertIn("VK_ERROR_DEVICE_LOST", report.body)
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+
+    def test_an_unrelated_error_quoting_another_api_does_not_override_the_selected_device(self):
+        self.write([self.VK, "[error] [core] example: D3D12 device removed: HRESULT 0x887A0005", VULKAN_LOST])
+        self.assertEqual(self.report().title, "Crash: Graphics device lost (Vulkan)")
+
+    def test_rolled_vulkan_selection_controls_the_hint_even_without_the_generic_loss_line(self):
+        intel = self.VK.replace("AMD Radeon", "Graphics").replace("1002", "8086")
+        self.write([intel] + ["[info] line " + "x" * 200] * 400)
+        self.log.replace(game.rolled_log_path(self.log))
+        self.write([VULKAN_LOST_FENCE])
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        report = self.report()
+        self.assertIn("VK_ERROR_DEVICE_LOST", report.title)
+        self.assertIn(intel, report.body.split("## Graphics device from log")[1].split("## ")[0])
+
+    def test_amd_selection_wins_over_the_preference_but_respects_the_enabled_setting(self):
+        self.plan.argv.append("--gpu_vendor=nvidia")
+        self.write([self.VK, VULKAN_LOST])
+        self.assertIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        self.plan.argv.append("--gpu_device_lost_setup_breadcrumbs")
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+
+
 class StartupLineTests(LogTests):
     def test_the_online_start_line_is_not_a_last_error(self):
         # The shape of a real unhandled-fault log: the start line of normal play, then the fault 76 s later.
@@ -372,6 +467,29 @@ class CardInUseTests(LogTests):
         self.cfg.gpu.update(name=detected)
         text = self.report().body
         return [ln for ln in text.splitlines() if ln.startswith("- GPU (")]
+
+    def test_vulkan_index_omits_the_vendor_argument_but_the_selected_card_is_in_the_log(self):
+        self.cfg.gpu["vendor"] = "nvidia"
+        self.cfg.settings["vulkan_device"] = 1
+        self.assertEqual(game.gpu_vendor_arg(self.cfg), "")
+        self.plan.toml_text = "vulkan_device = 1\n"
+        self.write([self.VULKAN_NVIDIA, VULKAN_LOST])
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        device = self.report().body.split("## Graphics device from log")[1].split("## ")[0]
+        self.assertEqual(device.count(self.VULKAN_NVIDIA), 1)
+
+    def test_late_selection_is_in_the_report_but_a_quoted_selection_is_not_evidence(self):
+        quoted = self.VULKAN_NVIDIA.replace("Vulkan device", "Example: Vulkan device")
+        self.write([quoted, VULKAN_LOST_FENCE])
+        self.assertIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        report = self.report()
+        self.assertNotIn(quoted, report.body.split("## Graphics device from log")[1].split("## ")[0])
+        self.assertNotIn("- GPU (in use)", report.body)
+        self.write(["[info] line " + "x" * 200] * 400 + [self.VULKAN_NVIDIA, VULKAN_LOST_FENCE])
+        self.assertNotIn(game.DEVICE_LOSS_VULKAN_SETTING, game.crash_reason(self.plan, 3))
+        report = self.report()
+        self.assertIn(self.VULKAN_NVIDIA, report.body.split("## Graphics device from log")[1].split("## ")[0])
+        self.assertIn("- GPU (in use): NVIDIA GeForce GTX 1650 Ti", report.body)
 
     def test_the_log_says_intel_the_detection_says_the_geforce(self):
         self.assertEqual(self.gpu_lines(self.NVIDIA, self.D3D12_INTEL),
