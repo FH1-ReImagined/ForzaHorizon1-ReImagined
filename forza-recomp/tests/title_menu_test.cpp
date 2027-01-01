@@ -170,6 +170,11 @@ extern "C" REX_FUNC(__imp__sub_82739190) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_827142C0) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_82736B08) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_8283CB68) { Unexpected(); }
+namespace forza::replay {
+bool CameraEnabled() { return false; }
+bool ControlsAvailable() { Unexpected(); return false; }
+}
+
 namespace forza::benchmark {
 void Show() { ++benchmark_calls; }
 void TitleReady(uint32_t, uint32_t) { Unexpected(); }
@@ -230,7 +235,7 @@ bool Page(PPCContext&, uint8_t* base, uint32_t screen, bool) {
 namespace forza {
 void UpdatePerformanceOverlay() { Check(graphics_snapshot, "title layout tick only"); }
 // Defined in main.cpp, which this test does not build (#1154: MSVC needs it to link).
-void ApplyPresentOnSubmissionDefault(std::string_view) {}
+void ApplyPresentOnSubmissionDefault(std::string_view) { Unexpected(); }
 // Defined in platform/motion_blur_fix.cpp, which this test does not build.
 bool test_motion_blur_waits = false;
 bool MotionBlurWaitsForRestart() { return test_motion_blur_waits; }

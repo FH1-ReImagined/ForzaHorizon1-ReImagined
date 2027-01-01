@@ -1,0 +1,87 @@
+#include "../src/platform/creator_replay_camera.h"
+
+#include <cassert>
+#include <cmath>
+
+static void Near(float actual, float expected) {
+  assert(std::isfinite(actual) && std::abs(actual - expected) < .0001f);
+}
+
+static void ExpectCameraSpace(const float (&view)[16], const float (&point)[3],
+                              float x, float y, float z) {
+  const float expected[] = {x, y, z};
+  for (int col = 0; col < 3; ++col) {
+    const float result = view[12 + col] + point[0] * view[col] +
+                         point[1] * view[4 + col] + point[2] * view[8 + col];
+    Near(result, expected[col]);
+  }
+}
+
+static void ExpectRigid(const float (&view)[16]) {
+  for (int i = 0; i < 3; ++i) {
+    for (int j = i; j < 3; ++j) {
+      const float dot = view[i] * view[j] + view[4+i] * view[4+j] + view[8+i] * view[8+j];
+      Near(dot, i == j ? 1.f : 0.f);
+    }
+  }
+  const float det = view[0]*(view[5]*view[10]-view[6]*view[9]) -
+                    view[1]*(view[4]*view[10]-view[6]*view[8]) +
+                    view[2]*(view[4]*view[9]-view[5]*view[8]);
+  Near(det, 1);
+  Near(view[3], 0);
+  Near(view[7], 0);
+  Near(view[11], 0);
+  Near(view[15], 1);
+}
+
+int main() {
+  using forza::replay::Orbit;
+  using forza::replay::Track;
+  // Eye (10,2,0), looking along +Z at a car centred five metres ahead.
+  float view[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -10,-2,0,1};
+  const float car[] = {10,2,5};
+  constexpr float kHalfPi = 1.57079632679f;
+  Orbit(view, car, kHalfPi, 0);
+  ExpectRigid(view);
+  ExpectCameraSpace(view, car, 0, 0, 5);
+  const float side_eye[] = {5,2,5};
+  ExpectCameraSpace(view, side_eye, 0, 0, 0);
+  const float corner[] = {5,2,4}; // one metre along the camera's new right
+  ExpectCameraSpace(view, corner, 1, 0, 0);
+
+  // Scrub the jump. The car moves (7,4,-2); the eye must follow that exact
+  // delta in world space, even though its right axis is now -Z.
+  const float jumped[] = {17,6,3};
+  float orientation[12];
+  std::copy_n(view, 12, orientation);
+  Track(view, car, jumped);
+  for (int i = 0; i < 12; ++i) Near(view[i], orientation[i]);
+  ExpectCameraSpace(view, jumped, 0, 0, 5);
+  const float jumped_eye[] = {12,6,3};
+  ExpectCameraSpace(view, jumped_eye, 0, 0, 0);
+
+  Orbit(view, jumped, 0, kHalfPi / 3.f);
+  ExpectCameraSpace(view, jumped, 0, 0, 5);
+  const float elevated_eye[] = {17.f - 5.f * std::sqrt(.75f), 8.5f, 3.f};
+  ExpectCameraSpace(view, elevated_eye, 0, 0, 0);
+  for (float pitch : {100.f, -100.f}) {
+    Orbit(view, jumped, 12.73f, pitch);
+    ExpectRigid(view);
+    ExpectCameraSpace(view, jumped, 0, 0, 5);
+  }
+
+  // Starting an orbit from an off-centre chase shot must preserve its framing.
+  float chase[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -9,-3,0,1};
+  Orbit(chase, car, .001f, 0);
+  ExpectCameraSpace(chase, car, 1, -1, 5);
+  Orbit(chase, car, .2f, -.15f);
+  ExpectRigid(chase);
+  ExpectCameraSpace(chase, car, 1, -1, 5);
+
+  // Eye exactly on the pivot has no azimuth. The one-metre fallback gives
+  // it a usable, finite view in which to begin orbiting.
+  float centred[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, -17,-6,-3,1};
+  Orbit(centred, jumped, 0, 0);
+  ExpectRigid(centred);
+  ExpectCameraSpace(centred, jumped, 0, 0, 1);
+}
