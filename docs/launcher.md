@@ -2073,7 +2073,10 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
   out or finds no device stays "unknown" and changes nothing). While the settings would start the game on Vulkan
   (Graphics API, or DLSS, DLAA or FSR 3, which start it on Vulkan whatever Graphics API says; `Config.starts_on_vulkan`),
   Setup, Play and the Graphics API row say so, on any graphics card, and "Use Direct3D 12" sets Graphics API and turns off
-  what needs Vulkan (`Config.vulkan_fix`). Play asks the system again first, in the background, so a driver reinstalled
+  what needs Vulkan (`Config.vulkan_fix`). A `gpu_backend` of the player's own in Settings > Advanced (Extra command-line
+  flags, `REX_GPU_BACKEND`, Other settings) counts as the game reads it (`Config._start_renderer`): one that chooses
+  Direct3D 12 gives no warning, and for one that chooses Vulkan the text names the place to remove it from instead of
+  offering a button that would change nothing. Play asks the system again first, in the background, so a driver reinstalled
   while the launcher is open just starts; still missing, it asks: Use Direct3D 12, Play anyway (kept for this launcher
   run) or Cancel. Play in VR needs Vulkan, so there Direct3D 12 is not offered. Nothing is switched by itself, nothing
   about it is saved, and Vulkan is not offered again later: the player sets it back under Graphics API. When the game's

@@ -545,7 +545,9 @@ class MainWindow(QMainWindow):
             self._vulkan_recheck.result.connect(self._vulkan_recheck_done)
             self._vulkan_recheck.start()
             return True
-        choice = self._vulkan_missing_choice(gpu.VULKAN_MISSING_VR_TEXT if vr else gpu.VULKAN_MISSING_TEXT, not vr)
+        choice = self._vulkan_missing_choice(
+            gpu.VULKAN_MISSING_VR_TEXT if vr else self.cfg.vulkan_missing_warning(),
+            not vr and bool(self.cfg.vulkan_fix()))
         if choice == "d3d12":
             self.play.intel_driver.apply()
         elif choice == "play":
@@ -947,13 +949,13 @@ class MainWindow(QMainWindow):
         if self.radio.busy():
             self.play.show_message("Wait for the radio build to finish before starting the game.", True)
             return
-        if vr is not None:   # the DLSS download starts the game again without asking: keep the choice
-            self._vr_start = vr
         if self.catalogs.busy():
             self.play.show_message('Wait for the catalog operation to finish before starting the game.', True)
             return
         if self._start_running():
             return
+        if vr is not None:   # the DLSS download and the Vulkan check start the game again without asking: keep the
+            self._vr_start = vr   # choice, and not that of a press refused above while they run
         install, looked = game.find_game(self.cfg)
         if install is None:
             self.play.show_message(game.missing_message(looked), True)

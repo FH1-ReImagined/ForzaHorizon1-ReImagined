@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolated_home  # noqa: E402,F401
 
-from forza_launcher import build_env, game, gpu, shader_prebuild, vulkan_probe  # noqa: E402
+from forza_launcher import build_env, game, gpu, paths, shader_prebuild, vulkan_probe  # noqa: E402
 from forza_launcher.config import Config  # noqa: E402
 
 try:
@@ -138,6 +138,82 @@ class Fix(Base):
         self.assertTrue(cfg.vulkan_warning())
         self.assertEqual(cfg.use_vulkan_fix(), {"present_effect": "fsr"})
         self.assertFalse(cfg.vulkan_warning())
+
+    PLACES = (({"extra_args": "--gpu_backend=%s"}, "Extra command-line flags"),
+              ({"extra_args": "--fullscreen --gpu_backend %s"}, "Extra command-line flags"),
+              ({"extra_env": "REX_GPU_BACKEND=%s"}, "Environment variables"),
+              ({"extras_toml": "gpu_backend = '%s'"}, "Other settings"))
+
+    def advanced(self, place, backend, **settings):
+        cfg = self.config(**settings)
+        cfg.advanced.update({k: v % backend for k, v in place.items()})
+        return cfg
+
+    def test_vulkan_of_the_players_own_is_named_and_no_button_offered(self):
+        for place, name in self.PLACES:
+            for settings in ({}, {"gpu_backend": "d3d12"}, {"fh1_upscaler": "quality"}):
+                with self.subTest(place=place, settings=settings):
+                    cfg = self.advanced(place, "vulkan", **settings)
+                    before = dict(cfg.settings)
+                    self.assertIn(name, cfg.vulkan_warning())
+                    self.assertEqual((cfg.vulkan_fix(), cfg.use_vulkan_fix()), ({}, {}))
+                    self.assertEqual(cfg.settings, before)
+                    cfg.advanced.update(dict.fromkeys(place, ""))   # removed, as the text asks
+                    if cfg.starts_on_vulkan():
+                        self.assertEqual(cfg.vulkan_warning(), gpu.VULKAN_MISSING_TEXT)
+                        self.assertTrue(cfg.use_vulkan_fix())
+                    self.assertEqual(cfg.vulkan_warning(), "")
+
+    def test_direct3d_12_of_the_players_own_needs_no_warning(self):
+        for place, _name in self.PLACES:
+            cfg = self.advanced(place, "d3d12")
+            self.assertEqual((cfg.vulkan_warning(), cfg.vulkan_fix()), ("", {}), place)
+
+    def test_an_intel_driver_warning_does_not_come_instead(self):
+        cfg = self.config(gpu.INTEL)
+        cfg.gpu["vulkan"] = [HD520]
+        cfg.advanced["extra_args"] = "--gpu_backend=d3d12"
+        self.assertEqual((cfg.vulkan_warning(), cfg.vulkan_fix()), ("", {}))
+
+    def test_their_direct3d_12_with_fsr_3(self):
+        for place, _name in self.PLACES:
+            with self.subTest(place=place):
+                cfg = self.advanced(place, "d3d12", present_effect="fsr3")
+                self.assertEqual(cfg.vulkan_warning(), gpu.VULKAN_MISSING_TEXT)
+                fix = cfg.use_vulkan_fix()
+                self.assertEqual(fix["present_effect"], "fsr")
+                # never in forza.toml twice, which Play refuses
+                self.assertEqual("gpu_backend" in fix, "extras_toml" not in place)
+                self.assertEqual(cfg.vulkan_warning(), "")
+
+    def test_the_command_line_outranks_the_environment_and_that_forza_toml(self):
+        cfg = self.config()
+        cfg.advanced.update(extra_args="--gpu_backend=d3d12", extra_env="REX_GPU_BACKEND=vulkan",
+                            extras_toml="gpu_backend = 'vulkan'")
+        self.assertFalse(cfg.starts_on_vulkan())
+        cfg.advanced["extra_args"] = ""
+        self.assertIn("Environment variables", cfg.vulkan_warning())
+        cfg.advanced["extra_env"] = "REX_GPU_BACKEND=d3d12"
+        self.assertFalse(cfg.starts_on_vulkan())
+
+    @unittest.skipUnless(paths.IS_WINDOWS, "the plan of a Windows start")
+    def test_the_answer_is_that_of_the_launch_plan(self):
+        """What Play really passes (game.build_plan) starts on the renderer starts_on_vulkan says."""
+        install = game.GameInstall(self.root, self.root / "forza.exe", "test")
+        for backend in ("vulkan", "d3d12"):
+            for chosen in ("vulkan", "d3d12"):
+                for place, _name in self.PLACES:
+                    if "extras_toml" in place and chosen == "d3d12":
+                        continue        # twice in forza.toml: refused
+                    with self.subTest(place=place, backend=backend, chosen=chosen):
+                        cfg = self.advanced(place, backend, gpu_backend=chosen)
+                        plan = game.build_plan(cfg, install, write=False)
+                        self.assertEqual(shader_prebuild.uses_vulkan(plan), cfg.starts_on_vulkan())
+
+    def test_fields_the_launcher_cannot_read(self):
+        cfg = self.config()
+        cfg.advanced.update(extra_args='"--gpu_backend=d3d12', extras_toml="gpu_backend = ")
+        self.assertEqual(cfg.vulkan_warning(), gpu.VULKAN_MISSING_TEXT)     # Play names the unreadable field itself
 
     def test_regpu_counts_as_vulkan_only_without_its_plugin(self):
         cfg = self.config(gpu_backend="regpu")
@@ -286,6 +362,31 @@ class Window(Base):
         win.start_game(False)
         self.wait(lambda: win._vulkan_recheck is None)
         self.assertEqual(self.plans, [("vulkan", False)])
+
+    def test_a_refused_press_does_not_change_the_kind_of_start(self):
+        for first in (False, True):
+            with self.subTest(vr=first):
+                win, _cfg = self.window([None, [RTX]])
+                win.start_game(first)
+                win.start_game(not first)
+                self.wait(lambda: win._vulkan_recheck is None)
+                self.assertEqual(self.plans, [("vulkan", first)])
+
+    def test_vulkan_of_the_players_own_is_not_offered_direct3d_12(self):
+        win, cfg = self.window([None])
+        cfg.advanced["extra_args"] = "--gpu_backend=vulkan"
+        win.settings.flush()
+        for notice in (win.play.intel_driver, win.setup.intel_driver):
+            self.assertIn("Extra command-line flags", notice.text.text())
+            self.assertTrue(notice.use_d3d12.isHidden())
+        ask = self.play(win, "")
+        self.assertIn("Extra command-line flags", ask.call_args[0][0])
+        self.assertIs(ask.call_args[0][1], False)
+        cfg.advanced["extra_args"] = "--gpu_backend=d3d12"
+        win.settings.flush()
+        self.assertTrue(win.play.intel_driver.isHidden() and win.setup.intel_driver.isHidden())
+        self.play(win).assert_not_called()
+        self.assertEqual(len(self.plans), 1)
 
     def test_closing_while_it_checks_starts_no_game(self):
         win, _cfg = self.window([None, [RTX]])

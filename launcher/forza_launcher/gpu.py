@@ -398,13 +398,21 @@ def recheck_vulkan(timeout=15):
     return vulkan_devices(timeout)
 
 
-VULKAN_MISSING_TEXT = (
+_VULKAN_MISSING = (
     "Windows can't load Vulkan (vulkan-1.dll), so the game can't start with it. That file normally comes with the "
-    "graphics driver: reinstalling the driver puts it back. Until then you can play on Direct3D 12, without DLSS, "
-    "FSR 3 and the separate anti-aliasing methods.")
+    "graphics driver: reinstalling the driver puts it back. ")
+VULKAN_MISSING_TEXT = _VULKAN_MISSING + (
+    "Until then you can play on Direct3D 12, without DLSS, FSR 3 and the separate anti-aliasing methods.")
 VULKAN_MISSING_VR_TEXT = (
     "Windows can't load Vulkan (vulkan-1.dll), and Play in VR needs it. That file normally comes with the graphics "
     "driver: reinstalling the driver puts it back.")
+
+
+def vulkan_missing_text(where="") -> str:
+    """`where`: the player's own place that asks for Vulkan, which the launcher's settings can't change."""
+    return VULKAN_MISSING_TEXT if not where else _VULKAN_MISSING + (
+        f"To play on Direct3D 12 until then, remove the gpu_backend choice from {where} first: it asks for Vulkan, "
+        "whatever Graphics API says.")
 
 
 def vulkan_devices(timeout=15):
