@@ -39,6 +39,28 @@ game behave exactly as before.
 The list on the Mods page shows the imported circuits with their size, the date and your best
 lap.
 
+**Re-importing a circuit.** The launcher keeps the old circuit and its database mod until both
+replacements are in place. If replacement fails, it tries to put back any folders it moved.
+If it cannot put them back, close the game and launcher. To restore the old circuit by hand,
+rename the backups for the missing folders in your [data folder](#removing-circuits).
+
+- In `fm4-tracks/`, rename `.<circuit>.previous-…` to `<circuit>`.
+- In `mods/`, rename `.fm4-track-<circuit>.previous-…` to `.fm4-track-<circuit>`.
+
+If there are backups for both folders, choose a pair with matching suffixes. Older backups end
+in `.previous`. Windows can leave a new folder in place if a program has a file open. In that
+case, move the new folder somewhere safe before restoring the pair. If only one backup exists,
+keep the folder already in place and restore the missing one. Retrying the import converts the
+circuit from disc again.
+After a successful import or removal, the launcher tries to delete that circuit's backups.
+You can then delete any it could not remove.
+
+The launcher leaves an existing circuit folder alone if it cannot read a `track.json` naming
+that circuit. Move the folder somewhere safe before retrying the import.
+
+If the launcher cannot lock the mods folder, it stops before replacing or removing the circuit.
+The drive that holds the mods folder must support file locking.
+
 ### Forza Motorsport (2005) circuits
 
 **Import FM1 tracks…**, next to **Import FM4 tracks…**, draws fifteen circuits of the original Xbox
@@ -178,7 +200,8 @@ Please report what you see, with your `forza.log`, on the issue tracker
 ## Removing circuits
 
 Select a circuit in the list (**Mods → Mods → Forza Motorsport 4 tracks**) and press **Remove
-circuit**. Its files and its database mod are deleted. Your laps stay in the laps folder below.
+circuit**. Its files and its database mod are deleted. Removing the chosen circuit switches
+Play back to Colorado. Your laps stay in the laps folder below.
 
 Where the files are, in the game's data folder (`%LOCALAPPDATA%\ForzaReImagined` on Windows,
 `~/.local/share/forza` on Linux, or the folder you chose):
