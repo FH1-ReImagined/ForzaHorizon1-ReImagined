@@ -11,6 +11,7 @@
 #include "kernel/live.h"
 #include "platform/achievement_toast.h"
 #include "platform/discord_presence.h"
+#include "platform/data_out.h"
 #include "platform/cursor_idle.h"
 #include "platform/auto_pause.h"
 #include "platform/close_watchdog.h"
@@ -125,6 +126,7 @@ class ForzaApp : public rex::ReXApp {
         if(!current||!current->load()||!forza::native_quit::Consume(generation))return;
         // This close skips OnWindowCloseRequested (the save has finished, native_quit.cpp).
         forza::close_watch::Arm("Quit to desktop");
+        forza::data_out::Stop();
         game_window->RequestClose();
       });
     });
@@ -148,6 +150,7 @@ class ForzaApp : public rex::ReXApp {
       override { return {}; }
 
   void OnShutdown() override {
+    forza::data_out::Stop();
     auto_pause_.reset();
     forza::xr::Shutdown();
     if(quit_lifetime_)quit_lifetime_->store(false);
@@ -169,6 +172,7 @@ class ForzaApp : public rex::ReXApp {
     // First, so a close that stalls in anything below is ended too (#1079).
     forza::close_watch::Arm("window close");
     forza::close_watch::StallForTest();
+    forza::data_out::Stop();
     // Detach, do not destroy: the window is still notifying a snapshot of its listeners
     // and would call the destroyed observer next (#598).
     if (auto_pause_) auto_pause_->Detach();

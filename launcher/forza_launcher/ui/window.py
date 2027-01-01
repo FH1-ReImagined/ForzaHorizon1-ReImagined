@@ -947,7 +947,7 @@ class MainWindow(QMainWindow):
             plan = game.build_plan(self.cfg, install, write=True, import_graphics=False,
                                    log=lambda t: self.status(t),
                                    vr=getattr(self, "_vr_start", False))
-        except (RuntimeError, OSError) as e:
+        except (RuntimeError, OSError, ValueError) as e:
             self._start_failed(e)
             return
         self._start_records_before = (plan, vr_record, power_record)
