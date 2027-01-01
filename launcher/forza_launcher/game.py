@@ -1277,6 +1277,14 @@ def heap_failure_summary(tail):
     return None
 
 
+VULKAN_LOAD_FAILED = "Failed to load vulkan-1.dll"   # the SDK's VulkanInstance::Create, Windows
+
+
+def vulkan_load_failed(plan: "LaunchPlan", tail=None) -> bool:
+    """The game's log says that Windows could not load the Vulkan loader (#1282)."""
+    return any(_is_error_line(ln) and VULKAN_LOAD_FAILED in ln for ln in (_log_tail(plan) if tail is None else tail))
+
+
 def crash_reason(plan: "LaunchPlan", code) -> str:
     """A readable text for a game that stopped early: its exit code, the last error lines of its
     log and, for the usual causes, what to do."""
@@ -1304,6 +1312,9 @@ def crash_reason(plan: "LaunchPlan", code) -> str:
     heap_failure = heap_failure_summary(tail)
     if heap_failure:
         text += " " + heap_failure
+    elif vulkan_load_failed(plan, tail):
+        from . import gpu
+        text += " " + gpu.VULKAN_MISSING_TEXT
     elif "Vulkan" in joined:
         text += (" It needs a graphics card with Vulkan support and an up-to-date graphics driver; none was "
                  "found (a virtual machine or a remote desktop session usually has none).")

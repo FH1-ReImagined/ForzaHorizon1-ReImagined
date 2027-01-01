@@ -65,8 +65,9 @@ PREBUILD_LEAD = ("Builds the graphics pipelines the game uses before you play, s
 
 
 class IntelDriverNotice(QFrame):
-    """Setup and Play: the Intel iGPU's Vulkan driver is below 1.3 (#672). On Windows "Use Direct3D 12"
-    switches the Graphics API, as the Settings banner's "Use recommended" does; nothing changes by itself.
+    """Setup and Play: the Intel iGPU's Vulkan driver is below 1.3 (#672), or Windows can't load Vulkan on any card
+    (#1282). On Windows "Use Direct3D 12" switches the Graphics API, as the Settings banner's "Use recommended" does,
+    and without Vulkan also turns off what would start the game on it; nothing changes by itself.
     Once, after a driver change took that problem away while the launcher's Direct3D 12 is still set, it offers
     "Use Vulkan" or "Keep Direct3D 12" instead (Config.vulkan_offer_text); the answer is kept."""
 
@@ -93,22 +94,28 @@ class IntelDriverNotice(QFrame):
         self.hide()
 
     def refresh(self):
-        text = self.cfg.intel_vulkan_warning()
+        text = self.cfg.vulkan_warning()
         offer = "" if text else self.cfg.vulkan_offer_text()
         self.text.setText(text or offer)
-        self.use_d3d12.setVisible(bool(self.cfg.intel_vulkan_fix()))
+        self.use_d3d12.setVisible(bool(self.cfg.vulkan_fix()))
         self.use_vulkan.setVisible(bool(offer))
         self.keep_d3d12.setVisible(bool(offer))
         self.setVisible(bool(text or offer))
 
     def apply(self):
-        fix = self.cfg.use_intel_vulkan_fix()
+        fix = self.cfg.use_vulkan_fix()
         if not fix:
             return self.refresh()
         self._store(fix)
         from .. import antialiasing
-        self.window.status("Graphics API: Direct3D 12 (Settings > Graphics)" +
-                           (". " + antialiasing.for_backend_note(self.cfg.settings) if "forza_antialiasing" in fix else ""), False)
+        notes = ["Graphics API: Direct3D 12 (Settings > Graphics)"] if "gpu_backend" in fix else []
+        if "fh1_upscaler" in fix:
+            notes.append("NVIDIA DLSS is off, as it needs Vulkan")
+        if "present_effect" in fix:
+            notes.append("FSR 1 instead of FSR 3, which needs Vulkan")
+        if "forza_antialiasing" in fix:
+            notes.append(antialiasing.for_backend_note(self.cfg.settings))
+        self.window.status(". ".join(notes), False)
 
     def answer(self, use):
         if not self.cfg.vulkan_offer_text():

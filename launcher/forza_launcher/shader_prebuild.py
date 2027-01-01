@@ -710,8 +710,9 @@ def card_state(cfg, game) -> tuple:
         state = status(status_plan(cfg, game), build_problem(cfg), vendor=cfg.gpu_vendor(),
                        recommend_first=cfg.d3d12_for_intel_driver(),
                        last_play=getattr(cfg, "last_vulkan_play", None))
-        # An Intel Vulkan driver the launcher warns about: the step would start the game on it, and it can crash there.
-        return ("none", "") if state[0] == "recommended" and cfg.intel_vulkan_warning() else state
+        # An Intel Vulkan driver the launcher warns about, or no Vulkan at all (#1282): the step would start the game
+        # on it, and the game stops there.
+        return ("none", "") if state[0] == "recommended" and cfg.vulkan_warning() else state
     except Exception as e:  # a settings combination the plan refuses: say so, do not break the page
         return "unavailable", str(e)
 

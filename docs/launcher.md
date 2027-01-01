@@ -2067,6 +2067,18 @@ Steam Deck, or "Other / not sure". The launcher detects the card once (first sta
 * **Known problems** are never forbidden: the option keeps working, with an orange line under it giving the reason
   and the issue number while it holds the problem value, and the choice is marked ("Direct3D 12 (flickers on
   NVIDIA, #46)"). The explicit choice of the player always wins.
+* **No Vulkan on Windows (#1282):** when Windows can't load `vulkan-1.dll`, the Vulkan loader that comes with the graphics
+  driver, the game stops before its window opens ("Failed to load vulkan-1.dll", "Graphics presentation setup failed:
+  C0000001"). The Vulkan probe below tells this from its other failures (`"loader": false`; a probe that crashes, times
+  out or finds no device stays "unknown" and changes nothing). While the settings would start the game on Vulkan
+  (Graphics API, or DLSS, DLAA or FSR 3, which start it on Vulkan whatever Graphics API says; `Config.starts_on_vulkan`),
+  Setup, Play and the Graphics API row say so, on any graphics card, and "Use Direct3D 12" sets Graphics API and turns off
+  what needs Vulkan (`Config.vulkan_fix`). Play asks the system again first, in the background, so a driver reinstalled
+  while the launcher is open just starts; still missing, it asks: Use Direct3D 12, Play anyway (kept for this launcher
+  run) or Cancel. Play in VR needs Vulkan, so there Direct3D 12 is not offered. Nothing is switched by itself, nothing
+  about it is saved, and Vulkan is not offered again later: the player sets it back under Graphics API. When the game's
+  own log has the line, the Play page gives this reason and the notice shows too. Test it with
+  `FORZA_VULKAN_DEVICES='{"loader": false}'`.
 * **Old Intel graphics drivers (#672):** an Intel integrated GPU whose driver reports a Vulkan API below 1.3 can't run
   the Vulkan renderer (an HD 520 on Vulkan 1.2.203 closed before the title screen, #669; a UHD on 1.2.131 ran at about
   1 fps, #640). At each start the launcher asks the Vulkan driver in a process of its own

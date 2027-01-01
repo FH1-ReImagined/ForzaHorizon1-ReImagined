@@ -4,7 +4,8 @@ Runs in a process of its own (gpu.vulkan_devices starts it: `forza-launcher --vu
 file with Python), so a broken graphics driver can't take the launcher down with it. It creates a Vulkan 1.0
 instance through the system's loader (vulkan-1.dll, libvulkan.so.1), asks each physical device for its
 properties and writes them to FILE as JSON: {"devices": [{"name", "vendor_id", "device_id", "type", "api",
-"driver"}]}. Standard library only: it also runs as a plain script.
+"driver"}]}. When the loader itself can't be loaded, {"error", "loader": false} (#1282): the game's Vulkan renderer
+can't start then. Standard library only: it also runs as a plain script.
 """
 import ctypes
 import json
@@ -43,8 +44,15 @@ def _loader():
         return ctypes.CDLL("libvulkan.so")
 
 
+class LoaderMissing(OSError):
+    """The system has no Vulkan loader that can be loaded."""
+
+
 def devices() -> list:
-    vk = _loader()
+    try:
+        vk = _loader()
+    except OSError as e:
+        raise LoaderMissing(str(e)) from e
     vk.vkCreateInstance.restype = ctypes.c_int32
     vk.vkCreateInstance.argtypes = [ctypes.POINTER(_InstanceInfo), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     vk.vkEnumeratePhysicalDevices.restype = ctypes.c_int32
@@ -84,6 +92,8 @@ def main(argv) -> int:
         data = {"devices": devices()}
     except Exception as e:   # no loader, no driver, no device: the launcher reads "unknown"
         data = {"error": f"{type(e).__name__}: {e}"}
+        if isinstance(e, LoaderMissing):
+            data["loader"] = False
     text = json.dumps(data)
     if argv:
         with open(argv[0], "w", encoding="utf-8") as f:

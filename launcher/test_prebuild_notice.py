@@ -23,7 +23,7 @@ RECOMMENDED = ("recommended", shader_prebuild.VULKAN_FIRST)
 class CardStateTests(unittest.TestCase):
     def cfg(self, intel_d3d12=False, warning=""):
         return mock.Mock(**{"gpu_vendor.return_value": "nvidia", "d3d12_for_intel_driver.return_value": intel_d3d12,
-                            "intel_vulkan_warning.return_value": warning})
+                            "vulkan_warning.return_value": warning})
 
     def test_not_recommended_on_an_intel_driver_the_launcher_warns_about(self):
         for state, warning, want in ((RECOMMENDED, "crashes when the game starts", ("none", "")),

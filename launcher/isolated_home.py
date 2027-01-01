@@ -25,6 +25,8 @@ os.environ["FORZA_XENIA_CONTENT"] = str(ROOT / "xenia")      # not there: no Xen
 os.environ.pop("FORZA_GAME_DIR", None)
 # Joined to forza-recomp/out/build (game.candidate_dirs), an absolute path is used as it is: no build is there.
 os.environ["FORZA_BUILD"] = str(ROOT / "no-build")
+# The Vulkan driver is "unknown", never this PC's own: on one without Vulkan (#1282) Play would ask about it.
+os.environ["FORZA_VULKAN_DEVICES"] = '{"error": "not asked in the tests"}'
 if os.name == "nt":
     os.environ["APPDATA"] = str(ROOT / "config")
     os.environ["LOCALAPPDATA"] = str(ROOT / "data")

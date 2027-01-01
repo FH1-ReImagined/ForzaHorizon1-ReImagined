@@ -710,6 +710,47 @@ class Config:
         """What "Use Direct3D 12" sets ({} where it does not apply: Linux, or nothing to warn about)."""
         return {"gpu_backend": "d3d12"} if gpu.IS_WINDOWS and self.intel_vulkan_warning() else {}
 
+    # --- no Vulkan at all (#1282) ---
+    def starts_on_vulkan(self) -> bool:
+        """Play starts the game on Vulkan with these settings: Graphics API (also ReGPU when this build has none), or
+        DLSS, DLAA or FSR 3, which start it on Vulkan whatever Graphics API says."""
+        from . import dlss, fsr3, ingame
+        return (not gpu.IS_WINDOWS or dlss.enabled(self) or fsr3.enabled(self)
+                or ingame._start_backend(self, self.settings)[0] == "vulkan")
+
+    def vulkan_missing_warning(self) -> str:
+        """Windows can't load vulkan-1.dll and these settings need it, else ''."""
+        return gpu.VULKAN_MISSING_TEXT if gpu.vulkan_missing() and self.starts_on_vulkan() else ""
+
+    def vulkan_warning(self) -> str:
+        """Setup, Play and Graphics API: why the game can't run on Vulkan here, or ''."""
+        return self.vulkan_missing_warning() or self.intel_vulkan_warning()
+
+    def vulkan_fix(self) -> dict:
+        """What "Use Direct3D 12" changes ({}: nothing to offer). Without Vulkan that is also every setting that would
+        start the game on Vulkan anyway: DLSS and DLAA off, FSR 3 back to FSR 1."""
+        if not self.vulkan_missing_warning():
+            return self.intel_vulkan_fix()
+        from . import dlss
+        fix = {}
+        if self.settings.get("gpu_backend", "vulkan") != "d3d12":
+            fix["gpu_backend"] = "d3d12"
+        if dlss.enabled(self) and self.settings.get("fh1_upscaler", "off") != "off":
+            fix["fh1_upscaler"] = "off"
+        if self.settings.get("present_effect") == "fsr3":
+            fix["present_effect"] = "fsr"
+        if self.settings.get("forza_antialiasing", "game") != "game":
+            fix["forza_antialiasing"] = "game"
+        return fix
+
+    def use_vulkan_fix(self) -> dict:
+        """ "Use Direct3D 12" on Setup or Play: vulkan_fix set. Returns what it set. Only for the Intel driver is it the
+        launcher's choice, which a later driver answers with an offer of Vulkan."""
+        fix = self.vulkan_fix() if self.vulkan_missing_warning() else {}
+        fix = {**self.use_intel_vulkan_fix(), **fix}
+        self.settings.update(fix)
+        return fix
+
     # --- the vendor's preset ---
     def preset_settings(self, vendor: str) -> dict:
         """What the vendor's preset sets on this PC: on Windows, Intel's takes Direct3D 12 when the Intel Vulkan

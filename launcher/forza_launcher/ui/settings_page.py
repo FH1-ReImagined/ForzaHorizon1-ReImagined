@@ -1190,7 +1190,7 @@ class SettingsPage(QWidget):
         for key, text, issue in gpu.warnings(vendor, warning_settings):
             if not (old_intel and key == "gpu_backend"):
                 found.setdefault(key, []).append(text + gpu.issue_text(issue))
-        driver = self.cfg.intel_vulkan_warning()
+        driver = self.cfg.vulkan_warning()
         if driver:
             found.setdefault("gpu_backend", []).append(driver)
         api_row = self.rows.get("gpu_backend")

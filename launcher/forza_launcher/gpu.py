@@ -340,6 +340,7 @@ INTEL_LEGACY_MINOR = (2114, 2141)
 INTEL_SKYLAKE_ID_MASK, INTEL_SKYLAKE_ID = 0xFF00, 0x1900
 OLD_API, LEGACY_DRIVER = "old_api", "legacy_driver"
 _vk_devices = []
+_vk_missing = False    # the last probe could not load the Vulkan loader (#1282)
 
 
 def vulkan_probe_command(out_file) -> list:
@@ -370,21 +371,60 @@ def parse_vulkan_devices(text: str):
     return out or None
 
 
+def vulkan_loader_missing(text: str) -> bool:
+    """vulkan_probe's JSON says that the system's Vulkan loader can't be loaded (#1282). False for any other failure:
+    a probe that crashed, timed out or found no device says nothing about the loader."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("loader") is False
+
+
+def vulkan_missing() -> bool:
+    """Windows can't load vulkan-1.dll, as far as this session knows (vulkan_devices or the game's own log said so).
+    Never starts the probe: False until it answered."""
+    return IS_WINDOWS and _vk_missing
+
+
+def set_vulkan_missing(missing: bool):
+    global _vk_missing
+    _vk_missing = bool(missing)
+
+
+def recheck_vulkan(timeout=15):
+    """vulkan_devices asked again: the player may have reinstalled the driver while the launcher is open."""
+    _vk_devices.clear()
+    return vulkan_devices(timeout)
+
+
+VULKAN_MISSING_TEXT = (
+    "Windows can't load Vulkan (vulkan-1.dll), so the game can't start with it. That file normally comes with the "
+    "graphics driver: reinstalling the driver puts it back. Until then you can play on Direct3D 12, without DLSS, "
+    "FSR 3 and the separate anti-aliasing methods.")
+VULKAN_MISSING_VR_TEXT = (
+    "Windows can't load Vulkan (vulkan-1.dll), and Play in VR needs it. That file normally comes with the graphics "
+    "driver: reinstalling the driver puts it back.")
+
+
 def vulkan_devices(timeout=15):
     """This PC's Vulkan devices (parse_vulkan_devices), or None when unknown. Asked once per launcher
     session, in a process of its own. FORZA_VULKAN_DEVICES='{"devices": [...]}' overrides (testing)."""
     forced = os.environ.get("FORZA_VULKAN_DEVICES", "").strip()
     if forced:
+        set_vulkan_missing(vulkan_loader_missing(forced))
         return parse_vulkan_devices(forced)
     if not _vk_devices:
-        found = None
+        found, missing = None, False
         try:
             with tempfile.TemporaryDirectory(prefix="forza-vk-") as tmp:
                 out = os.path.join(tmp, "devices.json")
                 _run(vulkan_probe_command(out), timeout=timeout)
-                found = parse_vulkan_devices(_read(out))
+                text = _read(out)
+                found, missing = parse_vulkan_devices(text), vulkan_loader_missing(text)
         except Exception:  # detection must never stop the launcher
             found = None
+        set_vulkan_missing(missing)
         _vk_devices.append(found)
     return _vk_devices[0]
 
