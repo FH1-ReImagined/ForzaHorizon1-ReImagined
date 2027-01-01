@@ -524,6 +524,61 @@ class MainWindow(QMainWindow):
         self.show_page(1)
         self.setup.start_prebuild()
 
+    _vulkan_recheck = None          # the probe Play waits for, when the last one could not load Vulkan (#1282)
+    _vulkan_rechecked = False       # it just answered: this start asks the player instead of probing again
+    _vulkan_play_anyway = False     # "Play anyway" to that question, for this launcher run
+
+    def _vulkan_blocks_start(self, vr) -> bool:
+        """Windows can't load Vulkan and this start needs it (#1282): True when start_game must stop here. It asks the
+        system again first, off the GUI thread (the driver may be back since the launcher started), then offers
+        Direct3D 12. Never on a guess: an unknown answer starts the game."""
+        from .. import gpu
+        from .workers import Probe
+        rechecked, self._vulkan_rechecked = self._vulkan_rechecked, False
+        if not gpu.vulkan_missing() or self._vulkan_play_anyway:
+            return False
+        if not (vr or self.cfg.starts_on_vulkan()):
+            return False
+        if not rechecked:
+            self.play.show_message("Checking Vulkan…")
+            self._vulkan_recheck = Probe(gpu.recheck_vulkan, "Vulkan devices", self)
+            self._vulkan_recheck.result.connect(self._vulkan_recheck_done)
+            self._vulkan_recheck.start()
+            return True
+        choice = self._vulkan_missing_choice(
+            gpu.VULKAN_MISSING_VR_TEXT if vr else self.cfg.vulkan_missing_warning(),
+            not vr and bool(self.cfg.vulkan_fix()))
+        if choice == "d3d12":
+            self.play.intel_driver.apply()
+        elif choice == "play":
+            self._vulkan_play_anyway = True
+        return not choice
+
+    def _vulkan_recheck_done(self, devices):
+        probe, self._vulkan_recheck = self._vulkan_recheck, None
+        if probe is None:   # the window was asked to close meanwhile
+            return
+        probe.deleteLater()
+        self._vulkan_result(devices)
+        self.play.clear_message()
+        self._vulkan_rechecked = True
+        self.start_game(stale_ok=True)
+        self._vulkan_rechecked = False   # also when the start stopped before it asked
+
+    def _vulkan_missing_choice(self, text, offer) -> str:
+        """'d3d12', 'play' or '' (Cancel, closed)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Vulkan is missing")
+        box.setText(text)
+        use = box.addButton("Use Direct3D 12", QMessageBox.AcceptRole) if offer else None
+        anyway = box.addButton("Play anyway", QMessageBox.DestructiveRole)
+        cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+        box.setDefaultButton(use or cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        return "play" if clicked is anyway else "d3d12" if use is not None and clicked is use else ""
+
     def _vulkan_result(self, devices):
         if devices and self.cfg.detect_vulkan(devices):
             try:
@@ -533,8 +588,8 @@ class MainWindow(QMainWindow):
         self.refresh_intel_driver_notices()
 
     def refresh_intel_driver_notices(self):
-        """The old Intel Vulkan driver's notice on Play and Setup and next to Graphics API (#672), and the
-        Intel preset's texts on Settings (#1065)."""
+        """The notice of an old Intel Vulkan driver (#672) or a missing Vulkan (#1282) on Play and Setup and next to
+        Graphics API, and the Intel preset's texts on Settings (#1065)."""
         self.play.intel_driver.refresh()
         self.setup.intel_driver.refresh()
         self.play.prebuild.refresh(self.play.prebuild.install)   # not on a driver the notice warns about
@@ -617,6 +672,9 @@ class MainWindow(QMainWindow):
             self.subnav.setTabEnabled(i, not locked or self.subnav.tabData(i) == RADIO_PAGE_ID)
 
     def closeEvent(self, e):
+        if getattr(self, "_vulkan_recheck", None) is not None:   # Play waits for it: no game starts now
+            self._vulkan_recheck = None
+            self.play.clear_message()
         # Cancel before another task can defer closing. The thread may already have
         # stopped with its finished signal still waiting to resume Play.
         if getattr(self, "_dlss_task", None) is not None:
@@ -872,9 +930,10 @@ class MainWindow(QMainWindow):
         return False
 
     def _start_running(self) -> bool:
-        """The game, its preparation (DLSS, saves), the last crash report or a Setup task runs: no second start."""
-        return bool(self.running() or self._dlss_task is not None or self._crash_probe is not None
-                    or self.saves.busy() or self._busy)
+        """The game, its preparation (Vulkan, DLSS, saves), the last crash report or a Setup task runs: no second
+        start."""
+        return bool(self.running() or self._dlss_task is not None or self._vulkan_recheck is not None
+                    or self._crash_probe is not None or self.saves.busy() or self._busy)
 
     def start_blocked(self) -> bool:
         """start_game would refuse for now, and so must Play's Prebuild shaders note: it starts the game too."""
@@ -890,13 +949,13 @@ class MainWindow(QMainWindow):
         if self.radio.busy():
             self.play.show_message("Wait for the radio build to finish before starting the game.", True)
             return
-        if vr is not None:   # the DLSS download starts the game again without asking: keep the choice
-            self._vr_start = vr
         if self.catalogs.busy():
             self.play.show_message('Wait for the catalog operation to finish before starting the game.', True)
             return
         if self._start_running():
             return
+        if vr is not None:   # the DLSS download and the Vulkan check start the game again without asking: keep the
+            self._vr_start = vr   # choice, and not that of a press refused above while they run
         install, looked = game.find_game(self.cfg)
         if install is None:
             self.play.show_message(game.missing_message(looked), True)
@@ -936,6 +995,8 @@ class MainWindow(QMainWindow):
                     return
         self.settings.flush()
         self._import_ingame_graphics()
+        if self._vulkan_blocks_start(getattr(self, "_vr_start", False)):
+            return
         preparation = (self.cfg.data_home(), install.dir, self.cfg.settings.get("fh1_upscaler"))
         if (dlss.enabled(self.cfg) or dlss.menu_runtime_enabled(self.cfg)) and self._dlss_prepared != preparation:
             self._prepare_dlss(install.dir)
@@ -1237,6 +1298,11 @@ class MainWindow(QMainWindow):
                 self.play.show_message("The game closed.")
         else:
             self.play.show_message(game.crash_reason(plan, code), True, keep=True)
+            if game.vulkan_load_failed(plan):   # the game knows better than the probe (#1282)
+                from .. import gpu
+                gpu.set_vulkan_missing(True)
+                self._vulkan_play_anyway = False
+                self.refresh_intel_driver_notices()
             if code != game.CPU_EXIT_CODE:
                 self._prepare_crash_report(plan, code)
         self.play.refresh()

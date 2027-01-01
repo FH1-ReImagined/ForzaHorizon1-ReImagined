@@ -743,6 +743,8 @@ class SettingsPage(QWidget):
         self.window.write_toml()
         self.refresh_in_game_lines()   # a value of the file this save replaced keeps no "In game:" line
         self.changed.emit()
+        if gpu.vulkan_missing():   # the Advanced fields can choose the graphics API too (#1282)
+            self.window.refresh_intel_driver_notices()
 
     def _dependency_states(self, settings=None):
         """{row key: (available, reason)} for the rows other settings turn off, and whether this PC can set the
@@ -1190,7 +1192,7 @@ class SettingsPage(QWidget):
         for key, text, issue in gpu.warnings(vendor, warning_settings):
             if not (old_intel and key == "gpu_backend"):
                 found.setdefault(key, []).append(text + gpu.issue_text(issue))
-        driver = self.cfg.intel_vulkan_warning()
+        driver = self.cfg.vulkan_warning()
         if driver:
             found.setdefault("gpu_backend", []).append(driver)
         api_row = self.rows.get("gpu_backend")

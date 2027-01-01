@@ -710,6 +710,90 @@ class Config:
         """What "Use Direct3D 12" sets ({} where it does not apply: Linux, or nothing to warn about)."""
         return {"gpu_backend": "d3d12"} if gpu.IS_WINDOWS and self.intel_vulkan_warning() else {}
 
+    # --- no Vulkan at all (#1282) ---
+    def _start_renderer(self) -> tuple:
+        """(gpu_backend, where) Play starts the game with on Windows, as the game reads it: the command line, then
+        REX_GPU_BACKEND, then forza.toml. `where` is the player's own place that decides it (Settings > Advanced, or the
+        system's environment), '' for the launcher's settings. DLSS, DLAA and FSR 3 add --gpu_backend=vulkan; a flag given
+        twice counts for neither (game.saver_flags)."""
+        from . import dlss, fsr3, game, ingame
+        try:
+            extra = game.split_args(self.advanced.get("extra_args", ""))
+        except ValueError:   # an unclosed quote: Play refuses the start and says so
+            extra = []
+        extra = extra[:extra.index("--")] if "--" in extra else extra
+        flags = [a.split("=", 1)[1] for a in extra if a.startswith("--gpu_backend=")]
+        flags += [b for a, b in zip(extra, extra[1:]) if a == "--gpu_backend"]
+        given = [(v, "Settings > Advanced > Extra command-line flags") for v in flags]
+        if dlss.enabled(self) or fsr3.enabled(self):
+            given.append(("vulkan", ""))
+        if len(given) == 1:
+            return given[0]
+        own = game.parse_env(self.advanced.get("extra_env", ""))
+        if "REX_GPU_BACKEND" in own:
+            return own["REX_GPU_BACKEND"], "Settings > Advanced > Environment variables (REX_GPU_BACKEND)"
+        if "REX_GPU_BACKEND" in os.environ:
+            return os.environ["REX_GPU_BACKEND"], "the Windows environment variable REX_GPU_BACKEND"
+        toml = self._toml_backend()
+        if toml is not None:
+            return toml, "Settings > Advanced > Other settings"
+        return ingame._start_backend(self, self.settings)[0], ""
+
+    def _toml_backend(self):
+        """gpu_backend in Advanced > Other settings, or None."""
+        try:
+            return flatten(parse_toml(self.advanced.get("extras_toml", "") or "")).get("gpu_backend")
+        except ValueError:   # Play refuses the start and says so
+            return None
+
+    def starts_on_vulkan(self) -> bool:
+        """Play starts the game on Vulkan: with Graphics API (also ReGPU when this build has none), with DLSS, DLAA or
+        FSR 3 whatever Graphics API says, or because the player's Advanced fields say so."""
+        return not gpu.IS_WINDOWS or self._start_renderer()[0] == "vulkan"
+
+    def _vulkan_missing_fix(self) -> tuple:
+        """(settings, where): what makes Play start on Direct3D 12 without Vulkan, which is also every setting that would
+        start the game on Vulkan anyway: DLSS and DLAA off, FSR 3 back to FSR 1. Settings are {} when that would still
+        start on Vulkan, as the player's own `where` asks for it: theirs to change, never the launcher's."""
+        from . import dlss
+        fix = {}
+        # (named in Other settings too, forza.toml would have it twice and Play would refuse the start)
+        if self.settings.get("gpu_backend", "vulkan") != "d3d12" and self._toml_backend() is None:
+            fix["gpu_backend"] = "d3d12"
+        if dlss.enabled(self) and self.settings.get("fh1_upscaler", "off") != "off":
+            fix["fh1_upscaler"] = "off"
+        if self.settings.get("present_effect") == "fsr3":
+            fix["present_effect"] = "fsr"
+        if self.settings.get("forza_antialiasing", "game") != "game":
+            fix["forza_antialiasing"] = "game"
+        backend, where = self.with_settings({**self.settings, **fix})._start_renderer()
+        return ({}, where) if backend == "vulkan" else (fix, "")
+
+    def vulkan_missing_warning(self) -> str:
+        """Windows can't load vulkan-1.dll and Play would start the game on it, else ''."""
+        if not gpu.vulkan_missing() or not self.starts_on_vulkan():
+            return ""
+        return gpu.vulkan_missing_text(self._vulkan_missing_fix()[1])
+
+    def vulkan_warning(self) -> str:
+        """Setup, Play and Graphics API: why the game can't run on Vulkan here, or ''."""
+        return self.vulkan_missing_warning() if gpu.vulkan_missing() else self.intel_vulkan_warning()
+
+    def vulkan_fix(self) -> dict:
+        """What "Use Direct3D 12" changes ({}: nothing to offer)."""
+        if not gpu.vulkan_missing():
+            return self.intel_vulkan_fix()
+        return self._vulkan_missing_fix()[0] if self.starts_on_vulkan() else {}
+
+    def use_vulkan_fix(self) -> dict:
+        """ "Use Direct3D 12" on Setup or Play: vulkan_fix set. Returns what it set. Only for the Intel driver is it the
+        launcher's choice, which a later driver answers with an offer of Vulkan."""
+        fix = self.vulkan_fix()
+        if "gpu_backend" in fix:
+            fix = {**self.use_intel_vulkan_fix(), **fix}
+        self.settings.update(fix)
+        return fix
+
     # --- the vendor's preset ---
     def preset_settings(self, vendor: str) -> dict:
         """What the vendor's preset sets on this PC: on Windows, Intel's takes Direct3D 12 when the Intel Vulkan
