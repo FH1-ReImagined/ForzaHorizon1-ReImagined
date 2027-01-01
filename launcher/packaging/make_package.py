@@ -7,7 +7,7 @@
     server/                                the Forza Live server (the server/ submodule, FH1-ReImagined/forza-live)
     sdk-overlay/rexglue-overlay-<os>-amd64.tar.gz   the patched ReXGlue SDK pieces (built by CI)
     licenses/ (with PRIVACY.txt, the privacy policy), README.txt
-  (Linux also: install.sh, uninstall.sh, forza-reimagined.desktop, forza-reimagined.png, and
+  (Linux also: install.sh, uninstall.sh, install_files.sh, forza-reimagined.desktop, forza-reimagined.png, and
   recomplauncher.json, which tells RecompLauncher how to set up and start this copy)
 
 The Windows folder is exactly the installer's payload. The portable Windows zip adds recomplauncher.json and
@@ -100,7 +100,7 @@ def main():
     (stage / "README.txt").write_text(README + f"\nVersion {a.version}\n", encoding="utf-8")
 
     if a.platform == "linux":
-        for f in ("install.sh", "uninstall.sh", "forza-reimagined.desktop", RECOMPLAUNCHER_JSON):
+        for f in ("install.sh", "uninstall.sh", "install_files.sh", "forza-reimagined.desktop", RECOMPLAUNCHER_JSON):
             copy(HERE / f, stage / f)
         (stage / "install.sh").chmod(0o755)
         (stage / "uninstall.sh").chmod(0o755)
