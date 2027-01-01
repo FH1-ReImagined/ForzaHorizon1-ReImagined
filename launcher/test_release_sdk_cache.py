@@ -22,6 +22,20 @@ def cache_steps(text):
     return found
 
 
+class WindowsOverlayInputs(unittest.TestCase):
+    def test_tu4_auto_pause_camera_dependencies(self):
+        # A cache hit skips the Windows probe build and run. The TU4 probe includes
+        # telemetry.cpp, which reaches drone_camera.h through creator_replay_pad.h.
+        step = dict(cache_steps(RELEASE_YML.read_text(encoding="utf-8")))["sdk-windows"]
+        key = next(line for line in step.splitlines() if line.strip().startswith("key:"))
+        patterns = re.findall(r"'([^']+)'", key.split("hashFiles(", 1)[1])
+        root = Path(__file__).resolve().parent.parent
+        covered = {path for pattern in patterns for path in root.glob(pattern)}
+        for source in ("tests/auto_pause_native_probe.cpp", "src/hooks/telemetry.cpp",
+                       "src/platform/creator_replay_pad.h", "src/platform/drone_camera.h"):
+            self.assertTrue(root / "forza-recomp" / source in covered, source)
+
+
 class FreshOverlayOnReleaseTags(unittest.TestCase):
     def test_no_cache_step_runs_on_a_release_tag(self):
         steps = cache_steps(RELEASE_YML.read_text(encoding="utf-8"))

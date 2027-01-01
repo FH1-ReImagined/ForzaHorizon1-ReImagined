@@ -67,6 +67,16 @@ CAMERA_FOVS = (
     ("forza_bumper_fov", "Bumper", 53),
 )
 CAMERA_FOV_KEYS = {key for key, _, _ in CAMERA_FOVS}
+add("creator_camera", "Creator Camera", "Display", "bool", False,
+    "Off by default. Go to Online > Servers, select Offline and click Use this server. "
+    "Turning off Sign in to Xbox LIVE is not enough. Turn off Settings > Controls > Keyboard and mouse. "
+    "In Colorado free roam, press numpad divide or click both sticks together to detach or follow the car. "
+    "Move with I/K, J/L and O/U or the D-pad and bumpers. Look with the arrows or right stick. "
+    "Hold Shift or X to fly faster. The stick shortcut is reserved for recentering in VR. "
+    "On Windows with TU4, F6 or Instant Replay in the pause menu opens up to 30 seconds of player-car replay. "
+    "Hold [ or ] to scrub, use numpad multiply to play or pause, Home for the last jump, and Alt + arrows to orbit. "
+    "H toggles the controls overlay and F6 returns to live driving. Works outside VR cockpit mode.",
+    "Camera", restart=True)
 for key, label, stock in CAMERA_FOVS:
     add(key, f"{label} base FOV (vertical degrees)", "Display", "choice", 0,
         f"Stock preserves the game's camera behavior (normally {stock} vertical degrees). "

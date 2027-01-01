@@ -4,6 +4,7 @@
 #include "kernel/live.h"
 #include "kernel/live_friend_directory.h"
 #include "kernel/live_osk.h"
+#include "platform/creator_replay_pad.h"
 #include "platform/hud_overlay.h"
 #include "platform/native_text_input.h"
 #include "platform/social_menu_text.h"
@@ -113,8 +114,35 @@ int main() {
   using namespace forza::pad;
   using Button = SocialHudButton;
   NativeTextInput editor;
-  editor.Enable(true);
   using Key = rex::ui::VirtualKey;
+  auto press = [&](Key key) {
+    rex::ui::KeyEvent event(nullptr, key, 1, false, false, false, false, false);
+    editor.OnKeyDown(event);
+    assert(!event.is_handled());
+  };
+  // Pause and return between camera views. Keep only the new press.
+  auto& controller = replay::ReplayController();
+  press(Key::kDivide);
+  controller.BindPauseMenu(11);
+  press(Key::kF6);
+  controller.UnbindPauseMenu(11);
+  press(Key::kH);
+  const auto keys = editor.CameraKeys();
+  assert(keys.hud && !keys.toggle && !keys.replay);
+  controller.BindPauseMenu(12);
+  controller.UnbindPauseMenu(12);
+  assert(!editor.CameraKeys().hud);
+  press(Key::kF7);
+  press(Key::kF8);
+  assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause);
+  press(Key::kDivide);
+  press(Key::kMultiply);
+  assert(editor.CameraKeys().toggle && editor.CameraKeys().pause);
+  editor.Enable(false);  // Losing focus releases all camera keys.
+  assert(!editor.CameraKeys().toggle && !editor.CameraKeys().pause);
+  editor.Enable(true);
+  press(Key::kI);
+  assert(!editor.CameraKeys().forward);
   for (auto key : {Key::kF8, Key::kF9, Key::kA, Key::kBack, Key::kEscape, Key::kLeft}) {
     rex::ui::KeyEvent event(nullptr, key, 1, false, false, false, false, false);
     editor.OnKeyDown(event);

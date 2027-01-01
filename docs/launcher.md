@@ -123,6 +123,9 @@ Discord status sharing is available under **Online > Online > Discord** (off by
 default). See [Discord Rich Presence](discord.md) for the one-time public application
 ID setup, supported activities, privacy and local IPC tests.
 
+[Creator Camera](promo-camera.md) is in Settings > Display > Camera. It supports keyboard
+and controller input in offline Colorado free roam. Instant Replay requires Windows and TU4.
+
 **HDR output (#33):** Settings > Graphics > HDR provides the Vulkan scRGB toggle,
 paper white, display peak, highlight strength, source gamma, comparison and
 calibration controls. It defaults off and falls back to SDR on unsupported
