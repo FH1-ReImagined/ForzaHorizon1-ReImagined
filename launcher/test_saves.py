@@ -1,10 +1,14 @@
 """Snapshots only touch disposable fixtures; no installed save is discovered."""
 import hashlib
 import json
+from contextlib import ExitStack
 from pathlib import Path
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -211,6 +215,310 @@ class SaveTests(unittest.TestCase):
         self.cfg.d['save_manager'] = {'automatic': 'yes', 'keep_automatic': -3}
         self.cfg.save()
         self.assertEqual(Config(self.cfg.path).d['save_manager'], {'automatic': False, 'keep_automatic': 1})
+
+
+def write_xenia_save(title):
+    """A synthetic career and garage, with a companion outside the save container."""
+    from test_garage import database, envelope
+    from test_save_editor import profile_bytes
+    folder = title/'00000001/ForzaProfile'
+    folder.mkdir(parents=True)
+    (folder/'ForzaProfile').write_bytes(profile_bytes())
+    (folder/'PlayerDatabase').write_bytes(envelope(database()))
+    (title/'header').write_bytes(b'header')
+
+
+class XeniaImportTests(unittest.TestCase):
+    career = Path('00000001/ForzaProfile/ForzaProfile')
+    garage = Path('00000001/ForzaProfile/PlayerDatabase')
+
+    def setUp(self):
+        from test_save_editor import body, profile_bytes
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.cfg = Config(base/'launcher.json')
+        self.cfg.advanced['data_root'] = str(base/'data')
+        self.xuid = '1000000000000000'
+        self.cfg.profile.update(mode='xenia', xenia_xuid=self.xuid, xenia_content=str(base/'content'))
+        self.source = base/'content'/self.xuid/TITLE_ID
+        write_xenia_save(self.source)
+        self.original = (self.source/self.career).read_bytes()
+        self.progress = profile_bytes(body(tail=b'new progress'))
+        self.profile = saves.profile_for(self.cfg)
+        self.dest = self.profile.folder.parent
+        share = patch.object(game, 'share_dlc')
+        self.share = share.start()
+        self.addCleanup(share.stop)
+
+    def prepare(self, refresh=False):
+        return game.prepare_xenia(self.cfg, refresh, log=lambda _: None)
+
+    def partial_copy(self, src, dst):
+        dst.mkdir()
+        game.shutil.copy2(src/'header', dst/'header')
+        raise OSError('interrupted copy')
+
+    def test_interrupted_first_copy_is_retried(self):
+        with patch.object(game.shutil, 'copytree', self.partial_copy):
+            with self.assertRaisesRegex(OSError, 'interrupted copy'):
+                self.prepare()
+        self.share.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.prepare(), (self.profile.root, self.xuid))
+        self.assertEqual((self.dest/'header').read_bytes(), b'header')
+        self.assertEqual((self.dest/self.career).read_bytes(), self.original)
+        self.assertEqual((self.dest/self.garage).read_bytes(), (self.source/self.garage).read_bytes())
+        self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_next_start_removes_only_our_interrupted_import_under_lock(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        self.cfg.save()
+        child = """
+import os, shutil, sys
+from pathlib import Path
+from forza_launcher import game
+from forza_launcher.config import Config
+def interrupted(src, dst):
+    dst.mkdir()
+    shutil.copy2(src/'header', dst/'header')
+    os._exit(77)
+shutil.copytree = interrupted
+game.prepare_xenia(Config(Path(sys.argv[1])), refresh=True)
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', child, str(self.cfg.path)],
+                                cwd=Path(__file__).parent, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 77, result.stderr)
+        parent = self.dest.parent
+        orphan, = parent.glob('.xenia-*')
+        self.assertTrue((orphan/'new/header').is_file())
+        for name in ('.xenia-previous', '.xenia-import-mybackup', '.xenia-abcdefgh'):
+            (parent/name).mkdir()
+            (parent/name/'keep').write_bytes(b'keep')
+        with saves.locked(self.profile), self.assertRaises(saves.SaveError):
+            self.prepare()
+        self.assertTrue(orphan.exists())
+        with patch.object(saves, '_remove', side_effect=PermissionError('busy')):
+            self.prepare()
+        self.assertTrue((orphan/'new/header').is_file())
+        self.prepare()
+        self.assertFalse(orphan.exists())
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+        self.assertEqual(len(list(parent.glob('.xenia-*/keep'))), 3)
+
+    def test_failed_refresh_cleans_read_only_copy_without_changing_source(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        # copytree preserves the Windows read-only flag and the Unix directory mode.
+        path = self.source/'header' if os.name == 'nt' else (self.source/self.career).parent
+        before = path.stat().st_mode
+        try:
+            path.chmod(0o444 if os.name == 'nt' else 0o555)
+            readonly = path.stat().st_mode
+            with patch.object(os, 'replace', side_effect=PermissionError('rename refused')), \
+                    self.assertRaisesRegex(PermissionError, 'rename refused'):
+                self.prepare(refresh=True)
+            self.assertEqual(list(self.dest.parent.glob('.xenia-import-*')), [])
+            self.assertEqual(path.stat().st_mode, readonly)
+            self.assertEqual((self.source/self.career).read_bytes(), self.original)
+            self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+        finally:
+            path.chmod(before)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows denies deletion of an open file')
+    def test_failed_copy_keeps_marker_until_open_staged_file_can_be_removed(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        with ExitStack() as files:
+            def interrupted(src, dst):
+                dst.mkdir()
+                files.enter_context((dst/'header').open('wb')).write(b'partial')
+                raise OSError('interrupted copy')
+
+            with patch.object(shutil, 'copytree', interrupted), self.assertRaisesRegex(OSError, 'interrupted'):
+                self.prepare(refresh=True)
+            work, = self.dest.parent.glob('.xenia-import-*')
+            self.assertTrue((work/'.importing').is_file())
+        self.prepare()
+        self.assertFalse(work.exists())
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
+    def reparse(self, match, tag):
+        # Model Windows lstat metadata over ordinary temporary files on every test OS.
+        lstat = Path.lstat
+
+        def marked(path):
+            info = lstat(path)
+            if match(path):
+                return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                       st_file_attributes=0x400, st_reparse_tag=tag)
+            return info
+        return patch.object(Path, 'lstat', marked)
+
+    def test_sync_placeholders_allowed_only_on_the_read_only_source(self):
+        cloud = 0x9000001A  # IO_REPARSE_TAG_CLOUD
+        with self.reparse(lambda p: p.is_relative_to(self.source.parent.parent), cloud):
+            self.prepare()
+        self.assertEqual((self.dest/self.career).read_bytes(), self.original)
+        (self.dest/self.career).write_bytes(self.progress)
+        with self.reparse(lambda p: p.name == 'PlayerDatabase' and p.is_relative_to(self.dest.parent), cloud):
+            with self.assertRaises(saves.SaveError):
+                self.prepare(refresh=True)
+            with self.assertRaises(saves.SaveError):
+                saves.create(self.profile)
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
+    def test_source_junctions_and_symlinks_are_rejected_before_copying(self):
+        for tag, path in ((0xA0000003, self.source.parent.parent), (0xA0000003, self.source.parent),
+                          (0xA0000003, self.source/'00000001/ForzaProfile'),
+                          (0xA000000C, self.source/self.career), (0xA000000C, self.source/'header')):
+            with self.subTest(path=path), self.reparse(lambda p: p == path, tag):
+                with patch.object(shutil, 'copytree') as copy, self.assertRaises(saves.SaveError):
+                    self.prepare()
+                copy.assert_not_called()
+                self.assertFalse(self.dest.exists())
+
+    def test_directory_link_in_source_cannot_replace_progress(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        link = self.source/'photos'
+        game._link_dir(link, self.dest)
+        if not game._is_link(link):
+            self.skipTest('Creating directory links is not permitted')
+        with self.assertRaises(saves.SaveError):
+            self.prepare(refresh=True)
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
+    def test_refresh_keeps_progress_until_the_whole_copy_is_ready(self):
+        self.prepare()
+        career = self.dest/self.career
+        career.write_bytes(self.progress)
+        (self.dest/'extra').touch()
+        with patch.object(game.shutil, 'copytree', self.partial_copy):
+            with self.assertRaisesRegex(OSError, 'interrupted copy'):
+                self.prepare(refresh=True)
+        self.prepare()
+        self.assertEqual(career.read_bytes(), self.progress)
+        self.assertTrue((self.dest/'extra').exists())
+        self.prepare(refresh=True)
+        self.assertEqual(career.read_bytes(), self.original)
+        self.assertFalse((self.dest/'extra').exists())
+        self.assertEqual((self.source/self.career).read_bytes(), self.original)
+        self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+
+    def test_incomplete_source_cannot_start_an_import_or_replace_progress(self):
+        # Each title still has a header even when the save folder itself is missing.
+        database = (self.source/self.garage).read_bytes()
+        cases = {
+            'missing': None,
+            'empty': {},
+            'unrelated content': {'00000001/photo': b'photo'},
+            'no profile': {self.garage: database},
+            'no database': {self.career: self.original},
+            'empty database': {self.career: self.original, self.garage: b''},
+            'truncated database': {self.career: self.original, self.garage: database[:80]},
+            'bad profile header': {self.career: bytes(128), self.garage: database},
+        }
+        content = self.source.parent.parent
+        for name, files in cases.items():
+            title = content.parent/name/self.xuid/TITLE_ID
+            title.mkdir(parents=True)
+            (title/'header').touch()
+            if files is not None:
+                (title/'00000001').mkdir()
+                for path, data in files.items():
+                    (title/path).parent.mkdir(parents=True, exist_ok=True)
+                    (title/path).write_bytes(data)
+        for refresh in (False, True):
+            if refresh:
+                self.cfg.profile['xenia_content'] = str(content)
+                self.prepare()
+                (self.dest/self.career).write_bytes(self.progress)
+            for name in cases:
+                with self.subTest(refresh=refresh, case=name):
+                    self.cfg.profile['xenia_content'] = str(content.parent/name)
+                    with patch.object(shutil, 'copytree') as copy, self.assertRaises(saves.SaveError):
+                        self.prepare(refresh)
+                    copy.assert_not_called()
+                    if refresh:
+                        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+                    else:
+                        self.assertFalse(self.dest.exists())
+
+    def test_disappearing_source_and_incomplete_staging_never_publish(self):
+        copytree = shutil.copytree
+
+        def incomplete(src, stage):
+            with patch.object(shutil, 'copytree', copytree):
+                copytree(src, stage)
+            if fault == 'missing staged container':
+                shutil.rmtree(stage/'00000001')
+            elif fault == 'missing staged garage':
+                (stage/self.garage).unlink()
+            elif fault == 'changed staged profile':
+                (stage/self.career).write_bytes(self.original[:-1]+b'!')
+            elif fault == 'missing companion':
+                (stage/'00000001/photo').unlink()
+            else:
+                (src/'00000001').rename(src/'moved')
+
+        (self.source/'00000001/photo').write_bytes(b'photo')
+        for refresh in (False, True):
+            if refresh:
+                self.prepare()
+                (self.dest/self.career).write_bytes(self.progress)
+            for fault in ('missing staged container', 'missing staged garage', 'changed staged profile',
+                          'missing companion', 'source gone'):
+                with self.subTest(refresh=refresh, fault=fault):
+                    with patch.object(shutil, 'copytree', incomplete), self.assertRaises(saves.SaveError):
+                        self.prepare(refresh)
+                    if (self.source/'moved').exists():
+                        (self.source/'moved').rename(self.source/'00000001')
+                    if refresh:
+                        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+                    else:
+                        self.assertFalse(self.dest.exists())
+
+    def test_play_keeps_the_local_copy_when_xenia_is_unavailable(self):
+        self.prepare()
+        (self.dest/self.career).write_bytes(self.progress)
+        self.source.rename(self.source.with_name('offline'))
+        self.share.reset_mock()
+        self.assertEqual(self.prepare(), (self.profile.root, self.xuid))
+        self.share.assert_called_once()
+        with self.assertRaises(saves.SaveError):
+            self.prepare(refresh=True)
+        self.assertEqual((self.dest/self.career).read_bytes(), self.progress)
+
+    def test_refresh_respects_the_session_lock(self):
+        self.prepare()
+        career = self.dest/self.career
+        career.write_bytes(self.progress)
+        with saves.locked(self.profile), self.assertRaisesRegex(saves.SaveError, 'Close the game'):
+            self.prepare(refresh=True)
+        self.assertEqual(career.read_bytes(), self.progress)
+
+    def test_failed_refresh_rename_rolls_back_or_recovers_on_next_start(self):
+        self.prepare()
+        career = self.dest/self.career
+        career.write_bytes(self.progress)
+        replace = os.replace
+
+        def fail_publish(src, dst):
+            if dst == self.dest and (fail_rollback or (src/self.career).read_bytes() == self.original):
+                raise OSError('publish failed')
+            replace(src, dst)
+
+        for fail_rollback in (False, True):
+            with self.subTest(fail_rollback=fail_rollback):
+                with patch.object(os, 'replace', fail_publish):
+                    with self.assertRaisesRegex(OSError, 'publish failed'):
+                        self.prepare(refresh=True)
+                if fail_rollback:
+                    self.prepare()
+                self.assertEqual(career.read_bytes(), self.progress)
+                self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
 
 
 if __name__ == '__main__': unittest.main()
