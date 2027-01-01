@@ -11,11 +11,16 @@ void Physics(uint8_t* base);
 bool LocalCarPosition(uint8_t* base, float& x, float& z);
 // The player's car position and forward vector (world, y up).
 bool LocalCarPose(uint8_t* base, float position[3], float forward[3]);
+// Data_Car.Id of the local world vehicle, or zero before it is available.
+uint32_t LocalCarModel(uint8_t* base);
 // The player's car's controls, wheels and gear (platform/car_physics.h), when it is loaded.
 struct CarPhysicsView {
   float rpm, redline, speed, controls[5], slip[4], slip_angle[4], wheel_speed[4], suspension[4];
   bool contact[4];
   uint8_t gear;
+  // From the same vehicle lookup as the physics. Use the body address only for comparison.
+  uint32_t body, model_id;
+  float position[3], forward[3];
 };
 bool LocalCarPhysics(uint8_t* base, CarPhysicsView& out);
 }

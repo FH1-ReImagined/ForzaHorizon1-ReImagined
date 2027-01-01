@@ -608,6 +608,12 @@ add("ai_rubber_banding", "Rubber banding", "Gameplay", "choice", "game",
     "Festival rounds always play as shipped.",
     "CPU drivers", choices=[("game", "Game"), ("off", "Off")])
 
+add("drivatar_enabled", "Local rival", "Gameplay", "bool", False,
+    "Learn your braking and cornering by car class in single-player races and free roam. "
+    "One rival uses the style saved at launch. New samples take effect on your next launch. "
+    "Nothing is uploaded. Requires Title Update 4 with Drivatar support.",
+    "Drivatar", restart=True)
+
 add("forza_car_tuning", "Native car tuning", "Gameplay", "bool", False,
     "Add Car Tuning to the stock pause menu for your owned car in Colorado free roam. "
     "Offline only: go to Online > Servers, select Offline and click Use this server. "
@@ -855,6 +861,8 @@ def coerce(setting, value):
         if setting.key == "gamertag":
             return gamertag.clean_name(value)
         if setting.kind == "bool":
+            if setting.key == "drivatar_enabled":
+                return value is True  # A string such as "off" is not consent to learn.
             return bool(value)
         if setting.kind in ("int", "fps"):
             v = int(float(value))
