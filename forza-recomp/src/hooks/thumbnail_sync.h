@@ -12,4 +12,7 @@ void HoldForPhotoMode();
 // to 8 s after its last frame (#880).
 void HoldForReplayMovie();
 
+// Release a hold and join the timer before the SDK tears down the GPU plugin.
+void Shutdown();
+
 }  // namespace forza::thumbnail_sync

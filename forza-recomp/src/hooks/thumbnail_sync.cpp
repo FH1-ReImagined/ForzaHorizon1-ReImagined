@@ -57,9 +57,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <thread>
 
@@ -72,37 +74,94 @@ bool EnvOn(const char* name) {
   return !(v && std::strcmp(v, "0") == 0);
 }
 
-void SetSync(bool on) {
-  for (rex::cvar::FlagEntry& entry : rex::cvar::GetRegistry()) {
-    if (entry.name == "sync_pipeline_creation") {
-      entry.setter(on ? "true" : "false");
-      return;
+// Use the entry directly so a temporary change keeps the setting's original source.
+// Never keep an entry across thread startup or the wait.
+const rex::cvar::FlagEntry* SyncFlag(const char* expected) {
+  for (const auto& entry : rex::cvar::GetRegistry()) {
+    if (entry.name == "sync_pipeline_creation" && entry.getter() == expected) return &entry;
+  }
+  return nullptr;
+}
+
+// A livery can request many holds in a single millisecond. One worker waits for the
+// last deadline. Both the deadline check and the flag change happen under the lock.
+struct SyncTimer {
+  std::mutex mutex;
+  std::condition_variable wake;
+  std::thread worker;
+  std::chrono::steady_clock::time_point deadline;
+  bool holding = false;
+  bool stopping = false;
+
+  void Release() {
+    if (const auto* flag = SyncFlag("true")) flag->setter("false");
+    holding = false;
+  }
+
+  void Run() {
+    std::unique_lock lock(mutex);
+    while (!stopping) {
+      if (!holding) {
+        wake.wait(lock);
+      } else if (std::chrono::steady_clock::now() >= deadline) {
+        Release();
+      } else {
+        const auto until = deadline;
+        wake.wait_until(lock, until);
+      }
     }
   }
-}
 
-std::mutex g_sync_mutex;
-uint64_t g_generation = 0;  // Protected with the corresponding flag update.
-
-// Sets the SDK setting now and clears it kWindow after the last call.
-void HoldSync() {
-  uint64_t generation;
-  {
-    std::lock_guard lock(g_sync_mutex);
-    generation = ++g_generation;
-    SetSync(true);
+  void Hold() {
+    std::lock_guard lock(mutex);
+    if (stopping) return;
+    if (!holding) {
+      if (!worker.joinable()) {
+        if (!SyncFlag("false")) return;
+        // Start before enabling sync. If creation fails, the next request can retry.
+        try {
+          worker = std::thread([this] { Run(); });
+        } catch (const std::exception&) {
+          REXLOG_WARN("Pipeline sync: could not start the capture timer");
+          return;
+        }
+      }
+      const auto* flag = SyncFlag("false");
+      if (!flag || !flag->setter("true")) return;
+      holding = true;
+      wake.notify_one();
+    }
+    // A renewal only extends the deadline, even if the user has turned sync off.
+    deadline = std::chrono::steady_clock::now() + kWindow;
   }
-  std::thread([generation] {
-    std::this_thread::sleep_for(kWindow);
-    // An expired timer must not clear a hold renewed between its check and flag write.
-    std::lock_guard lock(g_sync_mutex);
-    if (g_generation == generation) SetSync(false);
-  }).detach();
+
+  void Stop(bool restore) {
+    {
+      std::lock_guard lock(mutex);
+      if (stopping) return;
+      stopping = true;
+      if (restore && holding) Release();
+    }
+    wake.notify_one();
+    if (worker.joinable()) worker.join();
+  }
+
+  ~SyncTimer() { Stop(false); }  // No registry access during static destruction.
+};
+
+SyncTimer& Timer() {
+  static SyncTimer timer;
+  return timer;
 }
+
+void HoldSync() { Timer().Hold(); }
 
 }  // namespace
 
 namespace forza::thumbnail_sync {
+
+void Shutdown() { Timer().Stop(true); }
+
 namespace {
 
 // For a caller that asks every frame: renews the window at most once a second, and logs `what`
