@@ -581,4 +581,25 @@ private:
     return valid;
   }
 };
+inline void RestorePaperUV(Native& ui, const Donor& d, uint32_t paper) {
+  // These are the image records in the verified pristine garage papers.
+  // Their first U offsets crop narrow strips for the original tape/timer.
+  for (const uint32_t hash : {0xde7bb086u, 0xebf2ce08u, 0x2b443d36u,
+                             0x660a8466u, 0xa0110228u, 0xe0dc09b7u, 0x54741897u}) {
+    for (const auto image : Descendants(ui.base, paper, hash)) {
+      const auto wrapper = Read(ui.base, image + 4);
+      if (!wrapper || Read(ui.base, wrapper + 4) != image ||
+          GuestPtr(ui.base, wrapper + 0xa)[0] != 7) continue;
+      const auto object = Read(ui.base, wrapper);
+      if (object) {
+        const bool u = ui.Scalar(d.presentation, image, "positionu", 0);
+        const bool v = ui.Scalar(d.presentation, image, "positionv", 0);
+        if (!u) Write(ui.base, object + 0xb4, std::bit_cast<uint32_t>(0.f));
+        if (!v) Write(ui.base, object + 0xb8, std::bit_cast<uint32_t>(0.f));
+        if (!u || !v) ui.Call(0x82f1d8f0, {0, wrapper, image});
+      }
+    }
+  }
+}
+
 } // namespace forza::fh1_menu_widgets

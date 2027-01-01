@@ -171,7 +171,10 @@ extern "C" REX_FUNC(__imp__sub_827142C0) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_82736B08) { Unexpected(); }
 extern "C" REX_FUNC(__imp__sub_8283CB68) { Unexpected(); }
 namespace forza::benchmark {
-void Show() { ++benchmark_calls; }
+void Run() { ++benchmark_calls; }
+void SetSettingsOpen(bool) { Unexpected(); }
+Screen CurrentScreen() { return Screen::hidden; }
+void ShowError(const PPCContext&, uint8_t*, uint32_t) {}
 void TitleReady(uint32_t, uint32_t) { Unexpected(); }
 }
 // Tuning is a pause-only dependency of graphics_menu.cpp. Title selections must
@@ -188,7 +191,10 @@ bool Open(const PPCContext&, uint8_t*, uint32_t) { Unexpected(); return false; }
 bool TryBind(PPCContext&, uint8_t*) { Unexpected(); return false; }
 bool TryNotify(PPCContext&, uint8_t*) { Unexpected(); return false; }
 bool TryDestroy(PPCContext&, uint8_t*) { Unexpected(); return false; }
-bool TryInput(PPCContext&, uint8_t*) { Unexpected(); return false; }
+bool TryInput(PPCContext& ctx, uint8_t*) {
+  Check(graphics_screen && ctx.r3.u32 == graphics_screen, "input stays on the settings page");
+  return false;
+}
 void Tick(const PPCContext&, uint8_t*) { Check(graphics_snapshot, "title layout tick only"); }
 }
 // Custom Race shares the difficulty-style screen hooks; it never claims a title menu.
@@ -247,12 +253,20 @@ REX_FUNC(FixtureAllocate) {
 }
 // Native::Binding: the text Native::Text left at the scratch block (UTF-16BE at +32).
 REX_FUNC(FixtureBinding) {
-  Check(allow_commit, "field bindings only in the Save test");
+  Check(allow_commit || (graphics_screen && ctx.r3.u32 == graphics_screen + 0x17C),
+        "only bind Save feedback or Settings help");
   last_binding.clear();
   for (uint32_t at = 0x6000 + 32; at + 1 < 0x8000 && (base[at] || base[at + 1]); at += 2)
     last_binding += char(base[at + 1]);
 }
 REX_FUNC(FixtureNoop) {}
+REX_FUNC(FixtureEvent) {
+  ctx.r3.u32 = 0;
+  for (uint32_t i = 0; i < ctx.r6.u32; ++i) {
+    const uint32_t at = ctx.r5.u32 + 4 * i;
+    if (Read(base, at) == ctx.r4.u32) ctx.r3.u32 = at;
+  }
+}
 REX_FUNC(FixtureCount) { ctx.r3.u32 = expected_rows; }
 REX_FUNC(FixtureEmptySource) { Write(base, ctx.r3.u32, 0x4600); }
 REX_FUNC(FixtureOpen) {
@@ -276,6 +290,7 @@ PPCFunc* ResolveIndirectFunction(uint32_t address) {
     case 0x828EED20: return FixtureEmptySource;
     case 0x828B82C8: return FixtureBindSource;
     case 0x11111114: return FixtureCount;
+    case 0x11111116: return FixtureEvent;
     case 0x82F3A728: return FixtureBinding;
     case 0x828DD2A8: case 0x828DDCA8:
       Check(allow_commit, "choice lists only in the Save test");
@@ -305,12 +320,6 @@ int main() {
         CheckPositions(3 + extra_rows, extra_rows);
       }
     }
-    const auto before = native_calls;
-    Select(kBenchmark);
-    Check(benchmark_calls == extra_rows, "benchmark setup dispatched once");
-    Check(native_calls == before && memory == shifted,
-          "benchmark overlay retains the title and does not call native selection");
-
     // A real departure must forget the old nodes without traversing/moving them.
     leave_title = true;
     Select(10);
@@ -353,7 +362,9 @@ int main() {
       const auto before = native_calls;
       const auto before_open = opened;
       Select(kGraphics);
-      Check(native_calls == before, "Graphics never dispatches a stock choice");
+      Check(native_calls == before, "Settings never dispatches a stock title choice");
+      Check(kDisplayOrder.size() == settings.size(),
+            "the benchmark button does not add a graphics setting row");
       Check(opened == before_open + (failure == 0), "native open only after allocation succeeds");
       CheckPositions(expected_rows, expected_shift);
       Check(title_offsets.size() == expected_rows,
@@ -367,6 +378,22 @@ int main() {
       if (failure == 0) {
         PPCContext ctx{};
         Native ui(ctx, memory.data());
+        // X now belongs to title Settings. A pause page must not offer a restart.
+        graphics_screen = 0x5000;
+        Write(memory.data(), graphics_screen, 0x5200);
+        Write(memory.data(), 0x52A8, 0x11111116);
+        ctx.r3.u32 = graphics_screen;
+        ctx.r4.u32 = 0x99;
+        Check(!ui.Event(graphics_screen, ctx.r4.u32, false), "no benchmark shortcut from pause");
+        sub_82736B08(ctx, memory.data());
+        Check(benchmark_calls == extras, "X runs the benchmark once from title Settings");
+        settings[kMotionBlur].value = "false";
+        last_binding.clear();
+        sub_82736B08(ctx, memory.data());
+        Check(benchmark_calls == extras && last_binding == "Save the graphics changes before running the benchmark.",
+              "unsaved edits keep the player in Settings");
+        settings = saved_settings;
+        graphics_screen = 0;
         const auto before_hide = hiding;
         fail_empty = true;
         PauseRows(ui, memory.data(), false);
@@ -378,10 +405,9 @@ int main() {
         Check(hiding == before_hide + 1 && title_offsets.empty(),
               "hide restores live rows before the native source can retire them");
         CheckPositions(expected_rows, 0);
-        // Current main has both Graphics and Benchmark. Back rebinds the title
-        // and Tick reacquires and shifts the new live rows once. Repeat the
-        // actual open/hide/back/layout lifecycle rather than manually restoring.
-        if (extras == 2) {
+        // Back rebinds the title with its one additional Settings row.
+        // Tick reacquires and shifts the new live rows once.
+        if (extras == 1) {
           // Rows listed before their scene nodes exist (+0x2C is 0) are waited for, not read
           // through: that read is guest address 4. Plant a row-like object there, which
           // a read through the missing node would shift the title by.
@@ -1197,6 +1223,6 @@ int main() {
     reset();
     fs::remove_all(folder);
   }
-  std::fputs("title menu: modals, graphics open/failure/hide/back, benchmark, departure, graphics Save "
+  std::fputs("title menu: modals, settings open/failure/hide/back, benchmark shortcut, departure, graphics Save "
              "and saved choices at start passed\n", stderr);
 }

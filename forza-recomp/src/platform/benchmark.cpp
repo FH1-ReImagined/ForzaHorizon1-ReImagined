@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
@@ -47,24 +48,40 @@ double Distance(Position a, Position b) {
 }
 std::atomic<bool> recording{false};
 std::mutex samples_mutex;
-std::vector<double> samples;
-Clock::time_point last_swap;
+forza::benchmark::MeasuredFrames samples;
 enum class Phase { waiting, warmup, measuring, finished };
 Phase phase = Phase::waiting;
 uint32_t race_vehicle = 0;
 Position origin{}, last_moved{};
 Clock::time_point armed_at, phase_at, moved_at;
 
+constexpr int64_t kNoSwap = std::numeric_limits<int64_t>::min();
+std::atomic<int64_t> last_swap_ns{kNoSwap};
+int64_t TimeNs(Clock::time_point time = Clock::now()) {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+}
+// If no warmup frame was observed, the measurement start is the earliest
+// known beginning of a gap. It is never counted as a frame.
+int64_t MeasuredGap(int64_t now, int64_t last) {
+  return now - (last == kNoSwap ? TimeNs(phase_at) : last);
+}
+
 void Finish(bool valid, const char *reason) {
-  recording.store(false);
   phase = Phase::finished;
   const char *path = std::getenv("FORZA_BENCHMARK_OUTPUT");
-  if (!path || !*path)
-    return;
   std::vector<double> frames;
   {
     std::lock_guard lock(samples_mutex);
-    frames = samples;
+    // The deadline can pass after FlowTick checks it. Manual runs skip
+    // that check. Include the open gap before allowing unrecorded swaps.
+    if (valid && samples.TimedOut(MeasuredGap(TimeNs(), last_swap_ns.load()))) {
+      valid = false;
+      reason = "benchmark_stalled";
+    }
+    recording.store(false);
+    if (!path || !*path)
+      return;
+    frames = samples.intervals;
   }
   const auto stats = forza::benchmark::Summarize(frames);
   const auto request = forza::benchmark::RequestSummary();
@@ -146,17 +163,12 @@ void Observe(uint8_t *base, uint32_t vehicle) {
     if (Distance(origin, pos) > 10) {
       phase = Phase::warmup;
       phase_at = now;
-      forza::benchmark::Progress("Settling", 0, 15);
+      forza::benchmark::Progress("Settling");
       REXLOG_INFO("BENCHMARK: settling for 15 seconds");
     } else if (now - armed_at > std::chrono::minutes(3))
       Finish(false, "race_not_started");
     return;
   }
-  if (phase == Phase::warmup || phase == Phase::measuring)
-    forza::benchmark::Progress(
-        phase == Phase::warmup ? "Settling" : "Measuring",
-        std::chrono::duration<double>(now - phase_at).count(),
-        phase == Phase::warmup ? 15 : 60);
   if (now - moved_at > std::chrono::seconds(10)) {
     Finish(false, "paused_or_stuck");
     return;
@@ -164,12 +176,12 @@ void Observe(uint8_t *base, uint32_t vehicle) {
   if (phase == Phase::warmup && now - phase_at >= std::chrono::seconds(15)) {
     {
       std::lock_guard lock(samples_mutex);
-      samples.clear();
-      last_swap = {};
+      samples = {};
+      phase = Phase::measuring;
+      phase_at = now;
+      recording.store(true);
     }
-    phase = Phase::measuring;
-    phase_at = now;
-    recording.store(true);
+    forza::benchmark::Progress("Measuring");
     REXLOG_INFO("BENCHMARK: measuring 60 seconds");
   } else if (phase == Phase::measuring &&
              now - phase_at >= std::chrono::seconds(60))
@@ -205,46 +217,43 @@ namespace forza::benchmark {
 bool Enabled() { return Requested(); }
 void Cancel() { Finish(false, "cancelled"); }
 void Fail(const char *reason) { Finish(false, reason); }
-std::atomic<int64_t> last_swap_ns{0};
 // The last gap between presents over kSteadyGapSeconds: when the present that ended it came, and
 // its length (#725).
 std::atomic<int64_t> gap_end_ns{0}, gap_ns{0};
-int64_t NowNs() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
-      .count();
-}
 double SecondsSinceSwap() {
+  // A swap can arrive while reading the clock. Check its timestamp last,
+  // including any swap already being recorded under the samples lock.
+  const int64_t now = TimeNs();
+  std::lock_guard lock(samples_mutex);
   const int64_t last = last_swap_ns.load(std::memory_order_relaxed);
-  if (!last)
+  if (last == kNoSwap)
     return -1;
-  return double(NowNs() - last) / 1e9;
+  return last < now ? double(now - last) / 1e9 : 0;
 }
 Drawing DrawingNow() {
   Drawing d;
   d.since_frame = SecondsSinceSwap();
   if (const int64_t end = gap_end_ns.load(std::memory_order_relaxed)) {
-    d.since_gap = double(NowNs() - end) / 1e9;
+    d.since_gap = double(TimeNs() - end) / 1e9;
     d.gap = double(gap_ns.load(std::memory_order_relaxed)) / 1e9;
   }
   return d;
 }
 void OnSwap() {
-  const int64_t now_ns = NowNs();
+  // A returning swap resets SecondsSinceSwap() before the next FlowTick.
+  // Sample the clock under the same lock as Finish(). A swap that began
+  // during warmup must not become the first sample while reading the clock.
+  std::unique_lock lock(samples_mutex, std::defer_lock);
+  if (recording.load())
+    lock.lock();
+  const int64_t now_ns = TimeNs();
   const int64_t before = last_swap_ns.exchange(now_ns, std::memory_order_relaxed);
-  if (before && double(now_ns - before) / 1e9 > kSteadyGapSeconds) {
+  if (before != kNoSwap && double(now_ns - before) / 1e9 > kSteadyGapSeconds) {
     gap_ns.store(now_ns - before, std::memory_order_relaxed);
     gap_end_ns.store(now_ns, std::memory_order_relaxed);
   }
-  if (!recording.load())
-    return;
-  const auto now = Clock::now();
-  std::lock_guard lock(samples_mutex);
-  if (!recording.load())
-    return;
-  if (last_swap != Clock::time_point{})
-    samples.push_back(
-        std::chrono::duration<double, std::milli>(now - last_swap).count());
-  last_swap = now;
+  if (lock && recording.load())
+    samples.OnSwap(MeasuredGap(now_ns, before));
 }
 void Tick(PPCContext &ctx, uint8_t *base) {
   FlowTick(ctx, base);
