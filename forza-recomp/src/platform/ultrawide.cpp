@@ -25,7 +25,7 @@ REXCVAR_DEFINE_DOUBLE(forza_hud_offset_y, 0.0, "Display", "HUD vertical offset, 
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 namespace forza::ultrawide {
 namespace {
-std::atomic<uint64_t> size{}, frame{}, gameplay_frame{}, map_frame{};
+std::atomic<uint64_t> size{}, frame{}, gameplay_frame{}, map_frame{}, pause_frame{};
 std::atomic<uint64_t> drawing_size{};
 std::atomic<double> aspect_scale{1.0};
 std::atomic<bool> wide{}, ready{};
@@ -90,6 +90,7 @@ void Initialize(uint32_t width, uint32_t height, Presentation callback) {
   if ((REXCVAR_GET(forza_ultrawide) || REXCVAR_GET(forza_hud_layout)) && !supported)
     REXLOG_WARN("Ultrawide disabled: rebuild with the ultrawide SDK patch");
 }
+void PauseShown() { pause_frame = frame.load(); }
 void Frame() {
   if (!ready.load()) return;
   std::lock_guard lock(frame_mutex);
@@ -103,7 +104,7 @@ void Frame() {
       custom ? REXCVAR_GET(forza_hud_offset_x) : 0.0,
       custom ? REXCVAR_GET(forza_hud_offset_y) : 0.0, REXCVAR_GET(forza_hud_edges));
   const bool was = wide.load();
-  const bool active = GameplayLayoutActive(layout.aspect_scale, was, n, game, map);
+  const bool active = GameplayLayoutActive(layout.aspect_scale, was, n, game, map, pause_frame.load());
   aspect_scale = layout.aspect_scale;
   wide = active;
   // Callback coalesces unchanged values before dispatching to the UI thread.

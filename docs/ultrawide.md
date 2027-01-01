@@ -67,8 +67,11 @@ the corresponding engine cvars can also be adjusted through the SDK console.
 The renderer transforms non-depth-tested packed front-buffer UI draws. World
 geometry and depth-tested overlays are excluded. The map viewport is excluded
 from camera widening; a recent map view or disappearance of gameplay projection
-queries restores 16:9 presentation. The swap hook updates this state even while
-gameplay timing is paused.
+queries restores 16:9 presentation. Brief gaps while driving retain the last
+camera for up to 30 swaps. Binding the pause list on disc or TU4, or returning
+to the native TU4 pause page from a child, ends that hold on the first swap
+without a fresh camera. A later gameplay projection starts a new hold.
+The swap hook updates this state even while gameplay timing is paused.
 
 Judge HUD proportions using the final presentation image. Older guest-output
 dumps used the padded storage aspect and could make text and gauges look

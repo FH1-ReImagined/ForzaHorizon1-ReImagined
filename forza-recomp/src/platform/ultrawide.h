@@ -12,5 +12,7 @@ struct Extent { uint32_t width, height; };
 Extent OutputSize();
 Extent DrawingSize();
 void Frame();
+void PauseListBind(uint8_t* base, uint32_t screen);
+void PauseShown();
 double Projection(bool gameplay, bool map, uint32_t width, uint32_t height, double aspect);
 }

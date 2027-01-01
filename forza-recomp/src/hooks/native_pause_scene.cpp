@@ -1943,6 +1943,8 @@ bool Input(PPCContext& ctx, uint8_t* base) {
 }
 bool Page(PPCContext& ctx, uint8_t* base, uint32_t screen, bool show) {
   if (screen != state.screen) return false;
+  // A child can return to the existing pause page without another list bind.
+  if (show && Owns(screen)) ultrawide::PauseShown();
   Native ui(ctx, base);
   state.visible = show;
   state.reset_pressed={};

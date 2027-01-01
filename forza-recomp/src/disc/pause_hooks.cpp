@@ -6,6 +6,7 @@
 
 #if !FORZA_TU4
 #include "pause_hooks.h"
+#include "../platform/ultrawide.h"
 
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -19,6 +20,7 @@ extern "C" REX_FUNC(__imp__sub_82739D00);
 // the same list Add, so the row passes the Home check; unranked rows keep their order after
 // the Home rows), before the game presents it.
 extern "C" REX_FUNC(sub_8271B408) {
+  forza::ultrawide::PauseListBind(base, ctx.r3.u32);
   forza::car_tuning_menu::DiscBind(ctx, base);
 #if defined(FORZA_DISC_PAUSE_HOME)
   forza::disc_pause::BindHome(ctx, base);
