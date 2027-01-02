@@ -112,9 +112,9 @@ OPAC_BIT = 0x20000             # FM4's transparent bit in the instance's high ha
 CELL = 150.0
 MAX_SEEN = 3400                # most models a visibility cell may see (Maple Valley's 3,406 load)
 MAX_SEEN_TEX = 1500            # and textures (Maple Valley's 1,462 load; FM4's own cells reach 610)
-# the game loads a circuit's models and textures through one list of 6,144 entries with no bound
-# (CTrackPresentation::UpdatePVS's TCachedLoadBatcher<6144>; CachedLoadBatcher::AddRequest writes past it):
-# Tokyo's 4,861 models and 2,518 textures faulted as it loaded, its 3,563 and 1,397 load
+# the most models and textures a circuit may have in all. The game asks for a window's files through one list of
+# 6,144 entries with no bound (fm4_pvs.MAX_LOAD_REQUESTS, which checks each window, every model counted twice): Tokyo's
+# 4,861 models and 2,518 textures faulted as it loaded, its 3,563 and 1,397 load
 MAX_LOAD = 6144 - 400
 MIN_VIEW = 250.0
 CLIP = 600.0                   # meshes wholly this far outside the collision's bounds are left out
