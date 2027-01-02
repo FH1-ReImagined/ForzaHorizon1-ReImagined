@@ -84,17 +84,23 @@ Alpine Ring and Blue Mountains timed laps and sectors, Road Atlanta and the Test
 Pacific Shipyards and Fujimi timed a run from start to finish. Tokyo, New York and Pacific Shipyards are dusk or night circuits in FM1
 (`TimeOfDay` 20.75, 19.00, 1.00): their lightmaps are lifted onto FM4's daylight like Sunset's.
 
-Maple Valley (`FarmersLip`) was exported by an older FM1 tool: `texcoordscale` and
-`exporterversion` are named files in its archive, the hidden slots before the first file start
-with the trees' `instscalescale`, and an instanced tree's record holds its instance number and
-then its texture (no volume lightmap). Placed as on the other circuits, those 1,302 trees drew
-as leaf planes floating over the road and hid the crowds and fences behind them (the same lap
-driven with and without them), so they are left out: Maple Valley's meshed trees still line
-the whole lap. Elsewhere an instanced tree's canopy normally starts 2 to 3 m over the ground
-(Laguna Seca 2.3, Road America 2.7 at the median; the trunks are meshes of their own), but
-Fujimi's started at a median 9.7 m, up to 20, and drew floating over the road: a canopy more than
-5 m over the circuit's own meshes under it is lowered to 2.5 m (`settle_trees`; Fujimi 536 trees,
-Blue Mountains 164, New York 125, Road America 3, Laguna Seca none).
+Maple Valley (`FarmersLip`), Rio and Tokyo were exported by an older FM1 tool: `texcoordscale`
+and `exporterversion` are named files in their archives, and the hidden slots before the first
+file start with the trees' `instscalescale`. Their instanced trees' records (in Tokyo 79 of 218)
+end in another number and then the texture, and the light is a colour per vertex in a file
+`<mesh>color`, not a volume lightmap.
+
+**Instanced trees.** Each tree has its own scale in its record's u32 at +36: x, y and z as 10 bits
+each from the top, / 1023 x `instscalescale` (FM1's code, `default.xbe` `0x1E1F60` and
+`0x1E1FF0`). Its leaf cards' corner offsets take that scale x 20 (`0x1E2FC0`, the vertex shader's
+constant -6). Drawn at `instscalescale` alone, as they were at first, trees came out 1.4 (Road
+America's median) to 3.4 times too tall (Pacific Shipyards'), some on Alpine Ring 39 times, and
+their leaves hung over the road. The index list holds every card eight times, sorted for eight
+view directions; one is taken. Their texture coordinates take the circuit's `texcoordscale` like
+every mesh's: read at half of it, as they were at first, leaf cards showed the branches beside the
+leaves in the tree's texture, and whole trees drew bare. On the circuits whose lightmaps are lifted to daylight (below) the
+trees' light is lifted too when it is darker than Road America's (`light_trees`): Pacific
+Shipyards' trees drew black.
 FM4's Maple Valley has no `diff_1` model, so the two static-pack textures come from a
 four-texture `diff_spec_1` one.
 
@@ -116,7 +122,7 @@ lap timer: `forza-recomp/tests/fm4_lap_test.cpp` (laps, and an open line's runs)
 
 - FM1's own visibility (`QuickPreview1.pvs`) is not decoded: cells of 150 m see what is within
   the reach above.
-- Each instanced tree is one shade (the mean of its volume lightmap), not lit per texel.
+- Each instanced tree is one shade (the mean of its light), not lit per texel or vertex.
 - The sky box and power lines are left out; Tsukuba's pond has not been seen in game.
 - Why atlas lightmaps fault on Laguna Seca, Road America and Alpine Ring.
 - FM1's Nürburgring is not offered: it is about 1.34 times FM4's (and the real one's) size in
