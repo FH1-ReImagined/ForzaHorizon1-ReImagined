@@ -1687,6 +1687,22 @@ Not looked at: FH1's SlowGrass has friction 0.30 where FM4's has 0.75 (Le Mans a
 have some beside the road), and FH1's Grass, Dirt, Gravel and Quicksand are bumpier than
 FM4's. They are off the road and keep their names.
 
+## Invisible walls on bridges (#1151)
+
+On Maple Valley's bridge the car stopped dead on open road, from 102 km/h. The walls of the
+road below end 0.64 m under the bridge's surface (FM4's own collision; FM4's cars drive over
+them), and FH1's car still meets a wall that far under the road: with their tops lowered by
+0.5 m (1.14 m under) it stopped too, by 1.5 m (2.14 m under) it crossed at speed, as with those
+walls not solid at all. Amalfi's bridge at (-575, -206) took it from 46 km/h to 14 and spun it 38 degrees.
+
+`sunk_walls` in `tools/fm4_col.py` lowers the top of such a wall to 2.1 m (`SINK`) under the
+road: one that ends nearer than that under ground which goes on, level, for 2.5 m to both
+sides. A barrier on the road, a wall at the road's edge, a rumble strip's ribs (Le Mans) and
+low walls that also stand free beside the bridge keep their height. It changes 1 to 57 triangles
+of a circuit that has any (the Alps, Amalfi, Autopark, Infineon, Maple Valley, the
+Nürburgring's GP track, Suzuka; FM1's Tokyo, Pacific Shipyards, Alpine Ring and Test Track),
+none of the others. Circuits need importing again.
+
 ## The car's shadow drawn again up the road (#827)
 
 Reported on Le Mans and Suzuka (resolution scale 2, FSR 3 Balanced, Ultra shadows): the car's

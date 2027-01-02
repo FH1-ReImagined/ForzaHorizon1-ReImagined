@@ -73,6 +73,11 @@ FLAT_NORMALS = NORMALS == "up"
 FACE_NORMALS = NORMALS == "face"
 DROP_DEGENERATE = os.environ.get("FM4_COL_KEEP_DEGENERATE", "0") != "1"
 ALIGN = 0x800
+# FH1's car meets walls under the road too. Maple Valley's underpass walls end 0.64 m under the bridge
+# (FM4's cars drive over it) and stopped a car on the bridge dead from 102 km/h; lowered by 0.5 m they
+# still did, by 1.5 m not. So a wall's top nearer than SINK under ground a car can cross is lowered to
+# SINK under it (sunk_walls).
+SINK = 2.1
 
 
 def pack_normal(x, y, z):
@@ -211,7 +216,80 @@ def overlaps(tri, bx0, bz0, bx1, bz1):
     return True
 
 
-def convert_cell(d, surfaces=None):
+def cell_triangles(d):
+    """a cell's triangles: their corners and normals"""
+    nt, hs, toff = struct.unpack_from(">3I", d, 4)
+    for i in range(nt):
+        _, a, b, c, nx, ny, nz = struct.unpack_from(">4I3f", d, toff + 32 * i)
+        yield [struct.unpack_from(">fff", d, v) for v in (a, b, c)], (nx, ny, nz)
+
+
+def sunk_walls(cells):
+    """{(cell, triangle): its corners' new heights} of the walls whose top ends less than SINK under ground that
+    goes on over them, level, for 2.5 m to both sides: a bridge over the road they line. A wall that also stands
+    free, beside the bridge, is only lowered when 2 m of it are left"""
+    ground, walls, seen = {}, [], set()
+    step = 5.0
+    for k, d in enumerate(cells):
+        for i, (p, n) in enumerate(cell_triangles(d)):
+            if abs(n[1]) < 0.5:
+                if max(q[1] for q in p) - min(q[1] for q in p) > 0.3:       # not a rumble strip's ribs (Le Mans)
+                    walls.append((k, i, p, n))
+            elif n[1] > 0.7 and tuple(p) not in seen:       # cells overlap: once each
+                seen.add(tuple(p))
+                xs, zs = [q[0] for q in p], [q[2] for q in p]
+                for a in range(int(min(xs) // step), int(max(xs) // step) + 1):
+                    for b in range(int(min(zs) // step), int(max(zs) // step) + 1):
+                        ground.setdefault((a, b), []).append((p, n))
+
+    def height(x, z, lo, hi):
+        """the lowest ground at x, z from lo to hi, or None"""
+        best = None
+        for (a, b, c), n in ground.get((int(x // step), int(z // step)), ()):
+            side = [(q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0]) for p, q in ((a, b), (b, c), (c, a))]
+            if min(side) < 0 < max(side):
+                continue
+            y = a[1] - (n[0] * (x - a[0]) + n[2] * (z - a[2])) / n[1]
+            if lo <= y <= hi and (best is None or y < best):
+                best = y
+        return best
+
+    low = {}                                                # a wall's corner -> its new height
+    for _, _, p, n in walls:
+        h = math.hypot(n[0], n[2])
+        if h < 1e-6:
+            continue
+        ux, uz = n[0] / h, n[2] / h
+        top = max(q[1] for q in p)
+        level, free = None, False
+        for a, b in ((p[0], p[1]), (p[1], p[2]), (p[2], p[0])):
+            if min(a[1], b[1]) < top - 0.5:
+                continue                                    # not its top edge
+            m = max(1, math.ceil(math.dist(a, b)))
+            for e in range(m + 1):
+                x, y, z = (a[j] + (b[j] - a[j]) * e / m for j in range(3))
+                over = [height(x + ux * s, z + uz * s, y - 0.1, y + SINK) for s in (1.0, -1.0, 2.5, -2.5)]
+                if None in over:
+                    free = True
+                else:
+                    level = min(over + [level if level is not None else over[0]])
+        if level is None or top <= level - SINK:
+            continue
+        if free and level - SINK - min(q[1] for q in p) < 2.0:
+            continue
+        for q in p:
+            if q[1] > level - SINK:
+                low[q] = min(low.get(q, q[1]), level - SINK)
+    out = {}
+    for k, i, p, _ in walls:                                # also the triangle that has just one corner up there
+        top = max(q[1] for q in p)
+        ys = [low.get(q, q[1]) if q[1] > top - 0.5 else q[1] for q in p]
+        if ys != [q[1] for q in p]:
+            out[k, i] = ys
+    return out
+
+
+def convert_cell(d, surfaces=None, sunk=None):
     nv, nt, hs, toff = struct.unpack_from(">4I", d, 0)
     gx, gz = struct.unpack_from(">II", d, 0x10)
     goff = struct.unpack_from(">I", d, 0x38)[0]
@@ -232,9 +310,9 @@ def convert_cell(d, surfaces=None):
     # of its own (smoothing groups), so a wall's foot does not lean the road beside it. A
     # vertex shared by a wall and the road becomes two, as in Colorado's cells.
     verts, index, corners = [], {}, []
-    for t in tris:
+    for i, t in enumerate(tris):
         row = []
-        for v in t[1:4]:
+        for j, v in enumerate(t[1:4]):
             k = (v - hs) // 32
             n = [0.0, 0.0, 0.0]
             for m in at[k]:
@@ -247,6 +325,8 @@ def convert_cell(d, surfaces=None):
                 key = (k, pack_normal(0.0, 1.0, 0.0))
             if FACE_NORMALS:
                 key = (k, pack_normal(*t[4:7]))
+            if sunk and i in sunk:
+                key += (sunk[i][j],)                        # a corner of its own, at its new height
             if key not in index:
                 index[key] = len(verts)
                 verts.append(key)
@@ -294,8 +374,8 @@ def convert_cell(d, surfaces=None):
     struct.pack_into(">4I", head, 0, nv, nt, vbase, tbase)
     struct.pack_into(">I", head, 0x38, gbase)
     out[:0x3C] = head
-    for i, (k, word) in enumerate(verts):
-        struct.pack_into(">fffI", out, vbase + 16 * i, *pos[k], word)
+    for i, (k, word, *y) in enumerate(verts):
+        struct.pack_into(">fffI", out, vbase + 16 * i, pos[k][0], *(y or pos[k][1:2]), pos[k][2], word)
     edges = edge_words([[pos[(v - hs) // 32] for v in t[1:4]] for t in tris],
                        [t[4:7] for t in tris]) if FH1_EDGES else None
     for i, (fl, a, b, c, nx, ny, nz, _) in enumerate(tris):
@@ -328,8 +408,12 @@ def convert_col(data, surfaces=None):
     recs = [struct.unpack_from(">6I", data, 0x58 + 24 * i) for i in range(n)]
     start = recs[0][2] if recs else 0x1000
     out = bytearray(data[:start])
-    for i, (k, cell, off, size, z, _) in enumerate(recs):
-        c = convert_cell(data[off:off + size], surfaces)
+    cells = [data[r[2]:r[2] + r[3]] for r in recs]
+    sunk = {}
+    for (i, t), ys in sunk_walls(cells).items():
+        sunk.setdefault(i, {})[t] = ys
+    for i, (k, cell, _, _, z, _) in enumerate(recs):
+        c = convert_cell(cells[i], surfaces, sunk.get(i))
         struct.pack_into(">6I", out, 0x58 + 24 * i, k, cell, len(out), len(c), z, len(out) + len(c))
         out += c
     struct.pack_into(">I", out, 0x28, len(out))
